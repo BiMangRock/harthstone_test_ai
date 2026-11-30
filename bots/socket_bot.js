@@ -1,0 +1,230 @@
+'use strict';
+// 소켓 봇: 화면 없이 서버 API 로 실제 유저처럼 논다 (부하용 · 경제 데모용).
+//   로그인 → 저장 불러오기 → [두뇌가 고른 일] 반복:
+//     상점(분해·제작·팩) / 덱 최적화 후 저장 / 유저 대전(웹소켓) / AI 대전 · 배팅(화면과 같은 방식)
+//   행동 사이에 사람처럼 생각하는 시간(speed)을 둔다. 409(다른 곳에서 먼저 저장)는 다시 불러와 이어서 한다.
+const { Api } = require('./api.js');
+const { getBot } = require('../sim/env.js');
+const B = require('../sim/brain.js');
+const R = require('../sim/rules.js');
+const D = require('../sim/deck_rules.js');
+const { playLocal, chooseMulligan, think, newStats, countAction, sleep } = require('./local_game.js');
+
+function dayKey(now = new Date()) {                         // economy.js 와 같은 하루 기준 (새벽 RESET_HOUR 시)
+  const d = new Date(now.getTime() - R.ECON.RESET_HOUR * 3600 * 1000), p = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+class SocketBot {
+  constructor({ base, account, persona = 'collector', metrics, planner, speed = 'human', pilot = 'rl_dqn_best', ai = 'rule2', maxGames = Infinity, queueTimeoutMs = 90000, rankMode = false }) {
+    this.account = account; this.name = account.nickname || account.username; this.persona = persona;
+    this.metrics = metrics; this.planner = planner; this.speed = speed; this.pilotName = pilot; this.ai = ai; this.maxGames = maxGames;
+    this.queueTimeoutMs = queueTimeoutMs; this.pvpMode = rankMode ? 'rank' : 'normal';
+    this.api = new Api(base, { metrics, name: this.name });
+    this.api.on('fail', f => this.ev('error', `${f.method} ${f.url} → ${f.status} ${f.error || ''}`));
+    this.running = false; this.paused = false; this.st = null; this.last = null; this.waiters = [];
+  }
+  ev(kind, text) { if (this.metrics) this.metrics.event(this.name, kind, text); if (this.st) B.note(this.st, kind, text); }
+  status(state, extra = {}) {
+    this.state = state;
+    if (!this.metrics) return;
+    const s = this.st || {};
+    this.metrics.bot(this.name, { kind: 'socket', persona: B.PERSONAS[this.persona] ? B.PERSONAS[this.persona].label : this.persona, state, gold: s.gold, dust: s.dust,
+      games: s.games, wins: s.wins, packs: s.packs, cards: s.collection ? s.collection.size() : 0, ...extra });
+  }
+
+  // ---------- 시작 ----------
+  async login() {
+    let r = await this.api.login(this.account.username, this.account.password);
+    if (r.status === 401 && this.account.autoSignup) r = await this.api.signup(this.account.username, this.account.nickname || this.account.username, this.account.password);
+    if (!r.ok) throw new Error(`로그인 실패 (${r.status}): ${r.data.error || ''}`);
+  }
+  async load() {
+    const s = await this.api.save(); if (!s.ok) throw new Error('저장 불러오기 실패 ' + s.status);
+    const p = await this.api.progress(), sh = await this.api.shop();
+    const st = this.st || B.newState({ rng: Math.random });
+    const w = s.data.wallet;
+    st.gold = w.gold; st.wallet = { ...w };
+    st.collection = D.Collection.fromJSON(s.data.collection || {});
+    const deck = s.data.deck && !D.checkDeck(s.data.deck, st.collection) ? s.data.deck : require('../sim/env.js').E.defaultDeckList();
+    if (!this.st || D.deckKey(deck) !== D.deckKey(st.deck)) st.deck = deck;
+    st.dust = p.ok ? p.data.dust || 0 : 0;
+    if (sh.ok && sh.data.pity) st.pity = { sinceEpic: sh.data.pity.sinceEpic, sinceLegend: sh.data.pity.sinceLegend };
+    this.st = st;
+  }
+  async connectWs() {
+    const onMsg = m => {
+      if (m.t === 'replaced') { this.ev('ws', '다른 연결에 자리를 넘김 (탭 4개 제한)'); return; }
+      if (m.t === 'match' || m.t === 'status' || m.t === 'error' || m.t === 'presence') { if (m.t === 'match') this.last = m; if (m.t === 'status') this.lastStatus = m; }
+      const ws = this.waiters; this.waiters = []; ws.forEach(f => f(m));
+    };
+    await this.api.openWs(onMsg);
+    this.api.once('wsclose', () => { if (this.running) setTimeout(() => this.connectWs().catch(e => this.ev('ws', '다시 연결 실패: ' + e.message)), 1000 + Math.random() * 2000); });
+  }
+  nextMsg(ms) { return new Promise(res => { const t = setTimeout(() => { this.waiters = this.waiters.filter(f => f !== h); res(null); }, ms); const h = m => { clearTimeout(t); res(m); }; this.waiters.push(h); }); }
+
+  async start() {
+    this.running = true; this.status('login');
+    try {
+      await this.login(); await this.load(); await this.connectWs();
+      this.ev('login', `접속 · 골드 ${this.st.gold} · 카드 ${this.st.collection.size()}장`);
+      while (this.running && this.st.games < this.maxGames) {
+        if (this.paused) { this.status('paused'); await sleep(500); continue; }
+        await this.step();
+        await sleep(think(this.speed, { legal: [] }) / 2);                          // 로비에서 잠깐 머뭇
+      }
+      this.status('stopped');
+    } catch (e) { this.status('error', { error: e.message }); this.ev('error', e.message); }
+    finally { this.api.closeWs(); }
+  }
+  async stop() {                                              // 판 도중에 멈추면 항복하고 나간다 (상대가 60초 동안 기다리지 않게)
+    this.running = false;
+    if (this.liveMatch()) { try { await this.api.action(this.last.matchId, this.last.seq, { type: 'SURRENDER' }); } catch (_) {} }
+    else if (this.state === 'queue') { try { await this.api.cancelQueue(); } catch (_) {} }
+    this.api.closeWs(); const ws = this.waiters; this.waiters = []; ws.forEach(f => f(null));
+  }
+
+  // ---------- 두뇌가 고른 일 하나 ----------
+  async step() {
+    if (this.liveMatch()) { this.ev('pvp', '진행 중인 판이 있어 이어서 함'); return this.doPvp(true).catch(e => this.ev('error', 'pvp: ' + e.message)); }
+    const a = B.next(this.st, this.persona);
+    try {
+      if (a.type === 'shop') return await this.doShop(a.advice);
+      if (a.type === 'optimize') return await this.doOptimize(a.opt);
+      if (a.type === 'odds') { this.status('thinking'); this.st.odds = await this.planner.odds(this.st.deck); this.st.oddsKey = D.deckKey(this.st.deck); return; }
+      if (a.type === 'pvp') return await this.doPvp();
+      if (a.type === 'bet') return await this.doLocal('bet', a);
+      return await this.doLocal('ai', a);
+    } catch (e) { this.ev('error', `${a.type}: ${e.message}`); await sleep(2000); await this.load().catch(() => {}); }
+  }
+
+  takeCollection(col) {                                        // 서버가 준 컬렉션으로 바꾸고, 새로 덱에 넣을 수 있게 된 장수를 센다
+    const before = this.st.collection, after = D.Collection.fromJSON(col);
+    let fresh = 0; for (const n of after.names()) fresh += Math.max(0, after.usable(n) - before.usable(n));
+    this.st.collection = after; this.st.newCards += fresh; return fresh;
+  }
+  async doShop(adv) {
+    this.status('shop', { last: adv.reason });
+    if (adv.action === 'disenchant') {
+      const r = await this.api.disenchantExtra();
+      if (r.ok) { this.st.dust = r.data.dust ?? this.st.dust; if (r.data.collection) this.takeCollection(r.data.collection); this.ev('shop', adv.reason); }
+      else { this.st.collection = D.Collection.fromJSON(Object.fromEntries(this.st.collection.names().map(n => [n, Math.min(this.st.collection.count(n), D.COPIES)]))); }   // 서버가 거부하면 남는 카드는 없는 걸로
+    } else if (adv.action === 'craft') {
+      const r = await this.api.craft(adv.card);
+      if (r.ok) { this.st.dust = r.data.dust; this.takeCollection(r.data.collection); this.st.crafted++; this.metrics && this.metrics.econ.crafted++; this.ev('shop', adv.reason); }
+      else await this.load();
+    } else if (adv.action === 'pack') {
+      await sleep(think(this.speed, { legal: [] }));
+      const r = await this.api.openPacks(adv.count);
+      if (r.status === 409) { this.ev('shop', '팩 구매 409 (골드가 다른 곳에서 바뀜) → 다시 불러옴'); return this.load(); }
+      if (!r.ok) { await this.load(); return; }
+      const d = r.data, fresh = this.takeCollection(d.collection);
+      this.st.gold = d.wallet.gold; this.st.wallet = { ...d.wallet }; this.st.packs += adv.count; if (d.pity) this.st.pity = { sinceEpic: d.pity.sinceEpic, sinceLegend: d.pity.sinceLegend };
+      if (this.metrics) this.metrics.econ.packs += adv.count;
+      const best = d.packs.flatMap(p => p.cards).filter(c => c.rarity === '전설' || c.rarity === '특급').map(c => `${c.rarity} ${c.name}`);
+      this.ev('shop', `${adv.reason} → 새 카드 ${fresh}장${best.length ? ' (' + best.join(', ') + ')' : ''}`);
+      await sleep(think(this.speed, { legal: new Array(8) }) * 2);                   // 팩 연출 보는 시간
+    }
+  }
+  async doOptimize(extra) {
+    this.status('thinking', { last: `덱 최적화 대기 (${this.planner.waiting}명 앞)` });
+    const r = await this.planner.optimize(this.st.deck, this.st.collection, extra);
+    if (r.changed) {
+      const s = await this.api.putDeck(r.deck);
+      if (s.ok) { r.notes.forEach(n => this.ev('deck', n)); B.afterOptimize(this.st, r.deck); this.st.odds = null; }
+      else { this.ev('deck', `덱 저장 거부 ${s.status}: ${s.data.error || ''}`); B.afterOptimize(this.st, this.st.deck); await this.load(); }
+    } else { B.afterOptimize(this.st, this.st.deck); this.ev('deck', '덱 점검: 지금 덱 유지'); }
+  }
+
+  // ---------- AI 대전 · 배팅 (화면과 같은 순서로 지갑 저장) ----------
+  async doLocal(kind, plan) {
+    const w = { ...(this.api.wallet || this.st.wallet) };
+    if (w.poolDay !== dayKey()) { w.pool = R.ECON.POOL_START; w.poolDay = dayKey(); }
+    let mods = {}, cheatIds = [];
+    if (kind === 'bet') {
+      if (plan.bet > w.gold) return;
+      const placed = { ...w, gold: w.gold - plan.bet, bet: plan.bet };
+      const r = await this.api.putWallet(placed);                                     // 시작할 때 차감·저장 (도중에 나가면 몰수)
+      if (!r.ok) { this.ev('bet', `배팅 저장 실패 ${r.status} → 다시 불러옴`); return this.load(); }
+      const roll = R.rollCheats(plan.tier); mods = roll.mods; cheatIds = roll.list.map(c => c.id);
+      this.ev('bet', `${plan.reason}${roll.list.length ? ' · 치트: ' + roll.list.map(c => c.name).join(', ') : ''}`);
+      if (this.metrics) this.metrics.econ.goldBet += plan.bet;
+    }
+    this.status(kind, { last: kind === 'bet' ? `배팅 ${plan.bet}G ${plan.tier}%` : 'AI 대전 (중급2)' });
+    const g = await playLocal({ pilot: this.pilotName, ai: this.ai, deck: this.st.deck, mods, cheatIds, speed: this.speed, stop: () => !this.running });
+    if (!g) return;
+    const cur = { ...(this.api.wallet || w) };
+    let pay = 0, next = { ...cur };
+    if (kind === 'bet') { pay = R.betPayout(plan.bet, plan.tier, g.result); next = { ...cur, gold: cur.gold + pay, bet: 0 }; }
+    else {
+      const pool = cur.poolDay === dayKey() ? cur.pool : R.ECON.POOL_START;
+      if (g.result === 1) { pay = Math.round(R.clampPool(pool)); next = { ...cur, gold: cur.gold + pay, pool: R.clampPool(pool * R.ECON.POOL_UP), poolDay: dayKey() }; }
+      else if (g.result === 0) next = { ...cur, pool: R.clampPool(pool * R.ECON.POOL_DOWN), poolDay: dayKey() };
+    }
+    const r = await this.api.putWallet(next);
+    if (!r.ok) { this.ev(kind, `결과 저장 실패 ${r.status}`); await this.load(); }
+    await this.api.reportGame(g.stats, g.beaten);                                      // 퀘스트·특성 도감 (서버가 골드를 더 줄 수 있음)
+    B.afterGame(this.st, kind, g.result, 0); this.st.gold = (this.api.wallet || next).gold;
+    if (this.metrics) { this.metrics.game(kind, g.result === 1); this.metrics.econ.goldWon += pay; }
+    this.ev(kind, `${kind === 'bet' ? '배팅' : 'AI 대전'} ${g.result === 1 ? '승' : g.result === 0 ? '패' : '무'} (${g.turns}턴)${pay ? ` +${pay}G` : ''}`);
+  }
+
+  // ---------- 유저 대전 (서버가 판 진행, 봇은 행동만 보냄) ----------
+  liveMatch() { return !!(this.last && this.last.matchId && !this.last.result && this.last.phase !== 'over'); }
+  async doPvp(resume = false) {
+    if (!this.api.ws) await this.connectWs();
+    if (!resume) {
+      this.status('queue', { last: '상대 찾는 중' });
+      this.last = null;
+      const q = await this.api.queue(this.pvpMode);
+      if (!q.ok) { this.ev('pvp', `대기열 거부: ${q.data.error || q.status}`); return this.doLocal('ai', {}); }
+      const t0 = Date.now();
+      while (this.running && !this.liveMatch()) {
+        if (Date.now() - t0 > this.queueTimeoutMs) {
+          const c = await this.api.cancelQueue();
+          if (!c.ok) { await this.nextMsg(1500); if (this.liveMatch()) break; }       // 취소하는 순간 잡혔다 → 그 판을 한다
+          if (!this.liveMatch()) { this.ev('pvp', `${Math.round(this.queueTimeoutMs / 1000)}초 동안 상대 없음 → 취소`); return; }
+        }
+        await this.nextMsg(2000);
+      }
+    }
+    if (!this.running) return;
+    const matchId = this.last.matchId, stats = newStats(); stats.pvp = 1;
+    this.status('pvp', { last: `유저 대전 vs ${this.last.opp && this.last.opp.name}` });
+    this.ev('pvp', `매칭: vs ${this.last.opp && this.last.opp.name}`);
+    const pilot = getBot(this.pilotName).bot;
+    let acted = -1, mullDone = false, result = null;
+    while (this.running) {
+      const m = this.last;
+      if (!m || m.matchId !== matchId) { await this.nextMsg(3000); continue; }
+      if (m.result || m.phase === 'over') { result = m.result; break; }
+      if (m.phase === 'mulligan' && !m.mulligan.done && !mullDone) {
+        mullDone = true; await sleep((m.introMs || 0) + think(this.speed, { legal: [] }));
+        const ids = chooseMulligan(m.view.me.hand, m.mulligan.startIds || []);
+        await this.api.mulligan(matchId, ids);
+      } else if (m.phase === 'play' && m.turnSeat === m.seat && m.seq !== acted && (m.view.legal || []).length) {
+        acted = m.seq;
+        await sleep(think(this.speed, m.view));
+        if (this.last !== m && this.last.seq !== m.seq) continue;                     // 생각하는 사이 화면이 바뀜
+        let a; try { a = pilot.decide(m.view); } catch (e) { a = { type: 'END_TURN' }; }
+        countAction(stats, m.view, a);
+        const r = await this.api.action(matchId, m.seq, a);
+        if (r.status === 409) { this.ev('pvp', '낡은 화면(409) → 다시 동기화'); acted = -1; this.api.closeWs(); await sleep(300); await this.connectWs(); }
+        else if (r.status === 400) { await this.api.action(matchId, m.seq, { type: 'END_TURN' }); }
+        else if (r.status === 429) { await sleep(3000); acted = -1; }
+      }
+      if (this.last === m) await this.nextMsg(m.phase === 'play' ? 15000 : 5000);   // 그 사이 새 화면이 이미 왔으면 기다리지 않는다
+    }
+    if (!result) return;
+    const won = !!result.youWon;
+    stats.wins = won ? 1 : 0;
+    await this.api.save();                                                            // 보상은 서버가 지갑에 넣었다 → 새 rev 받기
+    await this.api.reportGame(stats, []);
+    B.afterGame(this.st, 'pvp', won ? 1 : result.draw ? 0.5 : 0, 0); this.st.gold = this.api.wallet.gold;
+    if (this.metrics) { this.metrics.game('pvp', won); this.metrics.econ.goldWon += result.reward || 0; }
+    this.ev('pvp', `유저 대전 ${won ? '승' : '패'} (${result.reason || '끝'})${result.reward ? ` +${result.reward}G` : ''}`);
+    this.last = null;
+  }
+}
+
+module.exports = { SocketBot, dayKey };

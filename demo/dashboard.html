@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>봇 시연 대시보드</title>
+<style>
+:root{--surface:#ffffff;--panel:#f6f6f7;--text:#1f1f1f;--muted:#6b6b6b;--line:#e3e3e6;--s1:#257de0;--good:#008a17;--bad:#d1242f;--warn:#b8860b}
+@media (prefers-color-scheme:dark){:root{--surface:#191919;--panel:#222224;--text:#efefef;--muted:#9c9c9c;--line:#333336;--s1:#338ced;--good:#0aac23;--bad:#ff6b6b;--warn:#e0b020}}
+*{box-sizing:border-box}body{margin:0;background:var(--surface);color:var(--text);font:14px/1.45 system-ui,-apple-system,"Malgun Gothic",sans-serif}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;padding:14px 20px;border-bottom:1px solid var(--line)}
+header h1{font-size:18px;margin:0 8px 0 0}.muted{color:var(--muted)}
+.ctl{display:flex;flex-wrap:wrap;gap:6px}button{font:inherit;font-size:13px;padding:6px 11px;border-radius:8px;border:1px solid var(--line);background:var(--panel);color:var(--text);cursor:pointer}
+button:hover{border-color:var(--s1)}button.stop{border-color:var(--bad);color:var(--bad)}
+main{padding:16px 20px;display:grid;grid-template-columns:repeat(12,1fr);gap:14px}
+.tiles{grid-column:1/-1;display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}
+.tile{background:var(--panel);border-radius:10px;padding:10px 12px}.tile b{display:block;font-size:24px;font-variant-numeric:tabular-nums}.tile span{color:var(--muted);font-size:12px}
+.card{background:var(--panel);border-radius:10px;padding:12px 14px;min-width:0}.card h2{font-size:14px;margin:0 0 8px}
+.c6{grid-column:span 6}.c12{grid-column:1/-1}.c8{grid-column:span 8}.c4{grid-column:span 4}
+@media (max-width:900px){.c6,.c8,.c4{grid-column:1/-1}}
+svg{width:100%;height:auto;display:block;overflow:visible}.grid{stroke:var(--line)}.tick{fill:var(--muted);font-size:10px}
+.ln{fill:none;stroke:var(--s1);stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.cross{stroke:var(--muted);stroke-dasharray:3 3}.dot{fill:var(--s1);stroke:var(--panel);stroke-width:2}
+.tip{position:fixed;pointer-events:none;background:var(--surface);border:1px solid var(--line);border-radius:6px;padding:4px 8px;font-size:12px;display:none;z-index:9}
+table{width:100%;border-collapse:collapse;font-size:12.5px}th,td{padding:5px 6px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}th{color:var(--muted);font-weight:500}th:nth-child(-n+4),td:nth-child(-n+4){text-align:left}
+.st{display:inline-block;padding:0 7px;border-radius:9px;font-size:11.5px;border:1px solid var(--line)}
+.st.pvp,.st.ai,.st.bet{border-color:var(--s1);color:var(--s1)}.st.error{border-color:var(--bad);color:var(--bad)}.st.queue{border-color:var(--warn);color:var(--warn)}
+.feed{max-height:380px;overflow:auto;font-size:12.5px}.feed div{padding:3px 0;border-bottom:1px solid var(--line)}.feed .k{display:inline-block;min-width:3.2em;color:var(--muted)}
+.thumbs{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:10px}.thumbs figure{margin:0}.thumbs img{width:100%;border-radius:8px;border:1px solid var(--line);background:#000}.thumbs figcaption{font-size:12px;color:var(--muted)}
+.sc{border-bottom:1px solid var(--line);padding:8px 0}.sc .r{font-weight:600}.pass{color:var(--good)}.fail{color:var(--bad)}.skip{color:var(--muted)}.sc ul{margin:4px 0 0 18px;padding:0;font-size:12.5px;color:var(--muted)}
+.empty{color:var(--muted);font-size:13px}
+</style>
+</head>
+<body>
+<header>
+  <h1>봇 동시 접속 시연</h1><span class="muted" id="server"></span>
+  <div class="ctl">
+    <button data-c='{"cmd":"add","kind":"socket","n":1}'>소켓 봇 +1</button>
+    <button data-c='{"cmd":"add","kind":"socket","n":5}'>소켓 봇 +5</button>
+    <button data-c='{"cmd":"add","kind":"browser","n":1}'>브라우저 봇 +1</button>
+    <button data-c='{"cmd":"remove","n":1}'>봇 −1</button>
+    <button data-c='{"cmd":"pause"}'>일시정지</button><button data-c='{"cmd":"resume"}'>계속</button>
+    <button class="stop" data-c='{"cmd":"stop"}'>전체 정지</button>
+  </div>
+</header>
+<main>
+  <section class="tiles" id="tiles"></section>
+  <section class="card c6"><h2>응답 시간 p95 (최근 10초, ms)</h2><div id="chLat"></div></section>
+  <section class="card c6"><h2>초당 요청 수</h2><div id="chRps"></div></section>
+  <section class="card c8"><h2>봇 <span class="muted" id="botCount"></span></h2><div style="overflow:auto"><table id="bots"></table></div></section>
+  <section class="card c4"><h2>동시성 시나리오 <button id="scAll" style="float:right">전부 실행</button></h2><div id="scList"></div><div id="scRes"></div></section>
+  <section class="card c12" id="thumbBox" hidden><h2>브라우저 봇 화면</h2><div class="thumbs" id="thumbs"></div></section>
+  <section class="card c8"><h2>사건 기록</h2><div class="feed" id="feed"></div></section>
+  <section class="card c4"><h2>요청별 응답 시간</h2><div style="overflow:auto"><table id="eps"></table></div></section>
+</main>
+<div class="tip" id="tip"></div>
+<script>
+const $ = id => document.getElementById(id), esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const hist = { lat: [], rps: [] }, MAX = 180;
+const STATE = { login: '로그인', shop: '상점', thinking: '계산 중', queue: '대기열', pvp: '유저 대전', ai: 'AI 대전', bet: '배팅', paused: '일시정지', stopped: '멈춤', error: '오류' };
+const clock = t => new Date(t).toLocaleTimeString('ko-KR', { hour12: false });
+document.querySelectorAll('[data-c]').forEach(b => b.onclick = () => fetch('/api/control', { method: 'POST', body: b.dataset.c }));
+$('scAll').onclick = () => fetch('/api/scenario', { method: 'POST', body: JSON.stringify({ id: 'all' }) });
+
+function chart(el, data, fmt) {
+  const W = 560, H = 170, L = 40, R = 10, T = 8, B = 20, n = data.length;
+  if (!n) { el.innerHTML = '<p class="empty">데이터를 모으는 중…</p>'; return; }
+  const hi = Math.max(1, ...data.map(d => d.v)) * 1.15, X = i => L + (n < 2 ? 0 : i / (MAX - 1)) * (W - L - R), Y = v => T + (1 - v / hi) * (H - T - B);
+  let g = ''; for (let i = 0; i <= 4; i++) { const v = hi * i / 4; g += `<line class="grid" x1="${L}" x2="${W - R}" y1="${Y(v)}" y2="${Y(v)}"/><text class="tick" x="${L - 5}" y="${Y(v) + 3}" text-anchor="end">${fmt(v)}</text>`; }
+  g += `<text class="tick" x="${L}" y="${H - 4}">${Math.round((n - 1))}초 전</text><text class="tick" x="${X(n - 1)}" y="${H - 4}" text-anchor="end">지금</text>`;
+  const pts = data.map((d, i) => `${X(i).toFixed(1)},${Y(d.v).toFixed(1)}`).join(' ');
+  el.innerHTML = `<svg viewBox="0 0 ${W} ${H}">${g}<polyline class="ln" points="${pts}"/><line class="cross" y1="${T}" y2="${H - B}" style="display:none"/><circle class="dot" r="4" style="display:none"/><rect x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}" fill="transparent"/></svg>`;
+  const svg = el.querySelector('svg'), cross = svg.querySelector('.cross'), dot = svg.querySelector('.dot'), tip = $('tip');
+  svg.onmousemove = e => { const r = svg.getBoundingClientRect(), x = (e.clientX - r.left) / r.width * W, i = Math.max(0, Math.min(n - 1, Math.round((x - L) / (W - L - R) * (MAX - 1))));
+    const d = data[i]; cross.setAttribute('x1', X(i)); cross.setAttribute('x2', X(i)); cross.style.display = ''; dot.setAttribute('cx', X(i)); dot.setAttribute('cy', Y(d.v)); dot.style.display = '';
+    tip.style.display = 'block'; tip.style.left = e.clientX + 12 + 'px'; tip.style.top = e.clientY - 28 + 'px'; tip.textContent = `${d.t} · ${fmt(d.v)}`; };
+  svg.onmouseleave = () => { cross.style.display = 'none'; dot.style.display = 'none'; tip.style.display = 'none'; };
+}
+const pct = x => (x * 100).toFixed(1) + '%';
+function render(s) {
+  $('server').textContent = `게임 서버 ${s.server} · 가동 ${s.up}초 · 남는 계정 ${s.freeAccounts} · 계산 대기 ${s.planner.waiting}`;
+  const T = [['접속 중인 봇', s.online], ['대전 중', s.inMatch], ['초당 요청', s.rps], ['p95 응답', s.p95 + 'ms'], ['오류율(10초)', pct(s.errRate)], ['실시간 연결', s.wsOpen],
+    ['판 수', s.games.pvp + s.games.ai + s.games.bet], ['깐 팩', s.econ.packs], ['409 충돌 막음', s.totals.s409], ['429 제한', s.totals.s429], ['5xx·연결 실패', s.totals.s5xx]];
+  $('tiles').innerHTML = T.map(([k, v]) => `<div class="tile"><b>${esc(v)}</b><span>${k}</span></div>`).join('');
+  const t = clock(Date.now());
+  hist.lat.push({ t, v: s.p95 }); hist.rps.push({ t, v: s.rps }); for (const k in hist) if (hist[k].length > MAX) hist[k].shift();
+  chart($('chLat'), hist.lat, v => (v < 10 ? v.toFixed(1) : Math.round(v)) + 'ms'); chart($('chRps'), hist.rps, v => v.toFixed(1));
+  $('botCount').textContent = `${s.bots.length}명`;
+  $('bots').innerHTML = '<tr><th>봇</th><th>종류</th><th>성격</th><th>상태</th><th>골드</th><th>가루</th><th>카드</th><th>팩</th><th>판</th><th>승률</th><th>클릭/대체</th><th style="text-align:left">최근</th></tr>'
+    + s.bots.map(b => `<tr><td>${esc(b.name)}</td><td>${b.kind === 'browser' ? '브라우저' : '소켓'}</td><td>${esc(b.persona || '')}</td><td><span class="st ${esc(b.state)}">${esc(STATE[b.state] || b.state)}</span></td><td>${b.gold ?? ''}</td><td>${b.dust ?? ''}</td><td>${b.cards ?? ''}</td><td>${b.packs ?? ''}</td><td>${b.games ?? ''}</td><td>${b.games ? Math.round(b.wins / b.games * 100) + '%' : ''}</td><td>${b.kind === 'browser' ? `${b.clicks || 0}/${b.fallbacks || 0}` : ''}</td><td style="text-align:left;max-width:280px;overflow:hidden;text-overflow:ellipsis">${esc(b.error || b.last || '')}</td></tr>`).join('');
+  $('thumbBox').hidden = !s.thumbs.length;
+  const th = $('thumbs'); const have = new Set([...th.children].map(f => f.dataset.n));
+  s.thumbs.forEach(n => { if (!have.has(n)) { const f = document.createElement('figure'); f.dataset.n = n; f.innerHTML = `<img alt=""><figcaption>${esc(n)}</figcaption>`; th.appendChild(f); } });
+  [...th.children].forEach(f => { if (!s.thumbs.includes(f.dataset.n)) f.remove(); else f.querySelector('img').src = '/thumb/' + encodeURIComponent(f.dataset.n) + '?t=' + Date.now(); });
+  $('feed').innerHTML = s.feed.slice().reverse().map(e => `<div><span class="k">${clock(e.t)}</span> <b>${esc(e.who)}</b> <span class="muted">[${esc(e.kind)}]</span> ${esc(e.text)}</div>`).join('');
+  $('eps').innerHTML = '<tr><th>요청</th><th>횟수</th><th>p50</th><th>p95</th><th>오류</th></tr>' + s.endpoints.map(e => `<tr><td>${esc(e.key)}</td><td>${e.n}</td><td>${e.p50}</td><td>${e.p95}</td><td>${e.err}</td></tr>`).join('');
+  if (!$('scList').dataset.done) { $('scList').dataset.done = 1; $('scList').innerHTML = s.scenariosList.map(x => `<div class="sc"><button data-id="${x.id}">실행</button> <b>${esc(x.title)}</b><div class="muted" style="font-size:12px">${esc(x.expect)}</div></div>`).join('');
+    $('scList').querySelectorAll('button').forEach(b => b.onclick = () => fetch('/api/scenario', { method: 'POST', body: JSON.stringify({ id: b.dataset.id }) })); }
+  $('scRes').innerHTML = s.scenarios.length ? '<h2 style="margin-top:12px">결과</h2>' + s.scenarios.map(r => `<div class="sc"><span class="r ${r.skip ? 'skip' : r.pass ? 'pass' : 'fail'}">${r.skip ? '건너뜀' : r.pass ? '✓ 통과' : '✗ 실패'}</span> ${esc(r.title)} <span class="muted">${r.ms}ms</span><ul>${r.lines.map(l => `<li>${esc(l)}</li>`).join('')}</ul></div>`).join('') : '';
+}
+const es = new EventSource('/api/stream'); es.onmessage = e => render(JSON.parse(e.data));
+</script>
+</body>
+</html>

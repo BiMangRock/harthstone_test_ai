@@ -1,0 +1,18 @@
+{
+  "name": "card_bots",
+  "version": "1.0.0",
+  "private": true,
+  "description": "카드 대전 시연용 봇 (시뮬레이션 · 소켓 봇 · 브라우저 봇 · 대시보드)",
+  "scripts": {
+    "check": "node tests/check_stage1.js 120 && node tests/check_stage2.js && node tests/check_bots.js",
+    "dashboard": "node demo/runner.js",
+    "economy": "node sim/economy_sim.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  },
+  "optionalDependencies": {
+    "playwright": "^1.48.0"
+  },
+  "engines": { "node": ">=20" }
+}

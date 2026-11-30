@@ -1,0 +1,68 @@
+'use strict';
+// 봇 계정 관리. 계정 목록은 bots\accounts.json (비밀번호가 들어 있으니 공유·커밋하지 말 것).
+//
+//   node bots\accounts.js create 8 [--server=http://localhost:3000] [--prefix=aibot]
+//       진짜 회원가입으로 새 계정을 만든다 → 골드 100 · 스타터 카드 · 추천 덱에서 시작 (경제 데모용).
+//       ⚠ 서버는 IP당 1시간에 가입 10번까지만 받는다. 더 필요하면 아래 samples 를 쓰거나 1시간 뒤에 다시.
+//   node bots\accounts.js samples 50
+//       서버 폴더에서 먼저  node server\seed-samples.js 50 11111111 1000  을 실행해 둔 sample1~50 계정을 등록한다.
+//       (모든 카드 2장씩 · 골드 1000 → 경제보다는 동시 접속 부하용)
+//   node bots\accounts.js list
+//   node bots\accounts.js check [--server=...]      로그인되는지 확인
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+const { Api } = require('./api.js');
+
+const FILE = process.env.BOT_ACCOUNTS || path.join(__dirname, 'accounts.json');
+const load = () => (fs.existsSync(FILE) ? JSON.parse(fs.readFileSync(FILE, 'utf8')) : []);
+const save = list => fs.writeFileSync(FILE, JSON.stringify(list, null, 1), 'utf8');
+
+async function create(base, n, prefix = 'aibot', log = console.log) {
+  const list = load(); let made = 0;
+  let i = 1; const taken = new Set(list.map(a => a.username.toLowerCase()));
+  while (made < n) {
+    const username = `${prefix}${String(i).padStart(2, '0')}`; i++;
+    if (taken.has(username)) continue;
+    const nickname = `봇${username.slice(prefix.length)}_${crypto.randomBytes(2).toString('hex')}`.slice(0, 12);
+    const password = crypto.randomBytes(9).toString('base64url');
+    const api = new Api(base);
+    const r = await api.signup(username, nickname, password);
+    if (r.status === 201) { list.push({ username, nickname, password, kind: 'fresh', created: new Date().toISOString() }); save(list); made++; log(`  + ${username} (${nickname})`); continue; }
+    if (r.status === 409) { log(`  · ${username} 이미 있음 (다른 이름으로)`); continue; }
+    if (r.status === 429) { log(`  ✋ 서버 가입 제한(IP당 1시간 10번)에 걸림. ${made}개 만듦. 1시간 뒤 다시 하거나 samples 를 쓰세요.`); break; }
+    log(`  ✗ ${username}: ${r.status} ${r.data.error || ''}`); break;
+  }
+  return made;
+}
+function addSamples(n, password = '11111111') {
+  const list = load(), have = new Set(list.map(a => a.username));
+  for (let i = 1; i <= n; i++) { const u = 'sample' + i; if (!have.has(u)) list.push({ username: u, nickname: u, password, kind: 'sample' }); }
+  save(list); return list.filter(a => a.kind === 'sample').length;
+}
+async function check(base, log = console.log) {
+  let ok = 0; const list = load();
+  for (const a of list) { const api = new Api(base); const r = await api.login(a.username, a.password); log(`  ${r.ok ? '✓' : '✗'} ${a.username} ${r.ok ? '' : r.status + ' ' + (r.data.error || '')}`); if (r.ok) ok++; }
+  return ok;
+}
+// 실행기가 쓸 계정 고르기: kind 우선순위대로 n 개
+function pick(n, prefer = ['fresh', 'sample']) {
+  const list = load(); const out = [];
+  for (const k of prefer) for (const a of list) if (a.kind === k && out.length < n && !out.includes(a)) out.push(a);
+  return out;
+}
+
+module.exports = { load, save, create, addSamples, check, pick, FILE };
+
+if (require.main === module) {
+  const argv = process.argv.slice(2), pos = argv.filter(a => !a.startsWith('--'));
+  const o = Object.fromEntries(argv.filter(a => a.startsWith('--')).map(a => { const [k, v] = a.slice(2).split('='); return [k, v ?? true]; }));
+  const base = o.server || process.env.GAME_SERVER || 'http://localhost:3000';
+  (async () => {
+    const cmd = pos[0];
+    if (cmd === 'create') { const n = await create(base, +(pos[1] || 4), o.prefix || 'aibot'); console.log(`새 계정 ${n}개 → ${FILE}`); }
+    else if (cmd === 'samples') { console.log(`sample 계정 ${addSamples(+(pos[1] || 20), o.password)}개 등록 (서버에서 seed-samples.js 를 먼저 실행해야 로그인됩니다)`); }
+    else if (cmd === 'check') { console.log(`로그인 성공 ${await check(base)}개`); }
+    else { const l = load(); console.log(`${l.length}개 (${FILE})`); l.forEach(a => console.log(`  ${a.kind.padEnd(6)} ${a.username} ${a.nickname || ''}`)); }
+  })().catch(e => { console.error('오류:', e.message); process.exit(1); });
+}
