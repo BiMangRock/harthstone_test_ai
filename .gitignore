@@ -6,3 +6,5 @@ out/economy_2*
 out/*.log
 bots/orders.json
 data/meta_decks.json
+data/game_log.jsonl
+data/calibration.json

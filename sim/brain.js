@@ -160,16 +160,28 @@ function learnedNext(state, adv) {
   if (adv.action === 'disenchant' || adv.action === 'craft') return { type: 'shop', advice: adv };
   if (!state.everOptimized) return { type: 'optimize', opt: {} };                         // 학습한 환경은 '덱을 다시 짠 뒤'라서, 먼저 덱부터
   if (!state.odds || state.oddsKey !== D.deckKey(state.deck)) return { type: 'odds' };     // 덱 강도를 알아야 한다
-  // 덱 강도 = 중급2(치트 없음) 승률을 승률표에 거꾸로 맞춘 값
-  let s = 0.8, best = 9; for (let x = 0.2; x <= 0.95; x += 0.01) { const d = Math.abs(OT.winProb(x, 'mid', 0) - (state.odds.raw ?? state.odds[150])); if (d < best) { best = d; s = x; } }
+  const s = deckStrength(state) ?? 0.8;                                                   // 덱 강도 = 중급2(치트 없음) 승률을 승률표에 거꾸로 맞춘 값
   const pool = (state.wallet && Number.isFinite(state.wallet.pool)) ? state.wallet.pool : state.pool;
   if (s < 0.6) return { type: Math.random() < 0.5 ? 'ai' : 'pvp', why: `덱이 아직 약함 (${(s * 100).toFixed(0)}%) → 배팅 안 함` };   // 학습 범위 밖: 위험한 배팅 금지
-  const A = RL.choose({ gold: state.gold, s, pool, t: 0, packs: state.packs, acts: 0 });
+  const q = state.quests || [], open = id => q.some(x => x.id === id && !x.done);                  // 서버의 오늘 퀘스트 · 특성 도감 (학습 표 v2 가 씀)
+  const A = RL.choose({ gold: state.gold, s, pool, t: 0, packs: state.packs, acts: 0, qPvp: open('pvp1'), qCheat: open('cheat2'), codexN: state.codexN || 0 });
   if (!A) return null;
   const why = `🧠 학습형 판단: ${A.label} (골드 ${state.gold} · 덱 강도 ${(s * 100).toFixed(0)}%)`;
   if (A.kind === 'pack') return { type: 'shop', advice: { action: 'pack', count: 1, reason: why, analysis: adv.analysis } };
   if (A.kind === 'bet') { const bet = Math.max(1, Math.floor(state.gold * A.frac)); return { type: 'bet', bet, tier: A.tier, ai: A.ai, reason: why }; }
   return { type: A.kind, why };
+}
+
+// 지금 덱의 강도 s (승률표 눈금). 이 덱으로 잰 배팅 승률표(odds)가 있을 때만 안다. 실제 결과 기록(4f)에도 쓴다
+function deckStrength(state) {
+  if (!state.odds || state.oddsKey !== D.deckKey(state.deck)) return null;
+  return require('./odds_table.js').strengthFromRaw(state.odds.raw ?? state.odds[150]);
+}
+// 서버 progress 응답 → 오늘 퀘스트 · 도감 수
+function takeProgress(state, p) {
+  if (!p) return;
+  if (p.quests && Array.isArray(p.quests.list)) state.quests = p.quests.list.map(x => ({ id: x.id, done: !!x.done }));
+  if (p.codex && p.codex.got) state.codexN = Object.keys(p.codex.got).length;
 }
 
 // ---- 결과를 상태에 반영 (시뮬레이터·실제 봇 공통) ----
@@ -182,4 +194,4 @@ function gotCards(state, names) {
 }
 function afterOptimize(state, deck, heroPower) { state.deck = deck; state.newCards = 0; state.gamesSinceOpt = 0; state.everOptimized = true; if (heroPower) state.heroPower = heroPower; }
 
-module.exports = { PERSONAS, PERSONA_IDS, ORDERS, normOrder, orderLabel, afterStep, starterCollection, newState, next, nextAuto, note, afterGame, gotCards, afterOptimize };
+module.exports = { deckStrength, takeProgress, PERSONAS, PERSONA_IDS, ORDERS, normOrder, orderLabel, afterStep, starterCollection, newState, next, nextAuto, note, afterGame, gotCards, afterOptimize };

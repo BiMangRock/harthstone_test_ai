@@ -195,8 +195,10 @@ table.t{width:100%;border-collapse:collapse;font-size:13px}table.t td,table.t th
     <div class="card"><h2>돈 버는 전략 (🧠 학습형)</h2>
       <div class="row"><input type="number" id="otGames" value="60" min="20" max="400"><button data-run="oddsTable" data-p='{"games":"#otGames"}'>① 승률표 다시 재기</button></div>
       <p class="hint">덱 강도·치트 수별 승률 (판, 수십 분 · 이미 들어 있음)</p>
-      <div class="row"><input type="number" id="rlEp" value="200000" min="1000" max="1000000" step="10000" style="width:100px"><button class="pri" data-run="econRl" data-p='{"episodes":"#rlEp"}'>② 전략 학습</button></div>
-      <p class="hint">1분 안팎 · 보고서 econ_rl.html</p>
+      <div class="row"><button data-run="calibrate">② 실제 결과로 승률표 보정</button><span class="hint" id="calInfo"></span></div>
+      <p class="hint">봇이 둔 판(data\game_log.jsonl)으로 승률표의 어긋남을 고칩니다. 시연 중에는 100판마다 알아서 다시 계산합니다.</p>
+      <div class="row"><input type="number" id="rlEp" value="200000" min="1000" max="1000000" step="10000" style="width:100px"><button class="pri" data-run="econRl" data-p='{"episodes":"#rlEp"}'>③ 전략 학습</button></div>
+      <p class="hint">몇 분 · 퀘스트 · 특성 도감 · 가루까지 넣은 환경. 지금 표보다 나을 때만 바꿈 · 보고서 econ_rl.html</p>
     </div>
     <div class="card"><h2>덱 · 카드</h2>
       <div class="row"><input type="number" id="oRounds" value="6" min="1" max="20"><button data-run="deckOpt" data-p='{"rounds":"#oRounds"}'>추천 덱 최적화 (라운드)</button></div>
@@ -440,6 +442,7 @@ function render() {
     } else if (running) $('demoTiles').innerHTML = '<p class="hint">봇을 띄우는 중…</p>';
   }
   if (!running) { $('dash').dataset.on = ''; $('dash').removeAttribute('src'); $('aMin2').dataset.synced = ''; }
+  if (page === 'sim') $('calInfo').textContent = `기록 ${r.gameLog || 0}판${r.calibrated ? ' · 보정 있음' : ''}`;
   if (page === 'sim') $('reports').innerHTML = s.reports.length ? s.reports.map(x => `<div class="sc"><a href="/out/${encodeURIComponent(x.f)}" target="_blank">${esc(x.f)}</a><span class="hint">${new Date(x.t).toLocaleString('ko-KR')}</span></div>`).join('') : '<p class="hint">아직 보고서가 없습니다.</p>';
   const jobs = [...s.jobs].sort((a, b) => b.started - a.started);
   if (jobs.length) $('jobs').innerHTML = jobs.map(j => `<div class="j${j.id === sel ? ' sel' : ''}" data-id="${j.id}"><span class="dot ${j.state}"></span><div class="t"><b>${esc(j.title)}</b><div>${fmtT(j.started)} · ${({ running: '실행 중', ok: '완료', fail: '실패', stopped: '중지됨' })[j.state]} · ${esc(j.last)}</div></div></div>`).join('');
@@ -478,7 +481,8 @@ const HELP = [
     { t: '카드 가치표 + 시너지 표', d: '학습 봇끼리 무작위 덱으로 N판 → data\\card_values.json 과 data\\card_pairs.json. 시너지는 5만 판 이상 권장.', c: ['node sim\\card_values.js --games=50000'], w: ['시뮬레이션 → 카드 가치표 + 시너지 표', 'sim'] },
     { t: '멀리건 방식 비교', d: '기준(5코 이상 바꾸기)보다 확실히 좋은 방식이 있으면 봇의 기본이 됩니다 (data\\mulligan.json).', c: ['node sim\\mulligan.js --pairs=400 --gauntlet=fast'], w: ['시뮬레이션 → 멀리건 방식 비교', 'sim'] },
     { t: '영웅 능력 비교', d: '덱 하나로 영웅 능력 13개를 모두 둬 봅니다. 덱 파일을 넣으면 그 덱으로.', c: ['node sim\\hero_power.js default --games=60', 'node sim\\hero_power.js decks\\opt.json'], w: ['시뮬레이션 → 영웅 능력 비교', 'sim'] },
-    { t: '승률표 · 돈 버는 전략 학습', d: '① 덱 강도 · 치트 수별 승률 → data\\odds_table.json (수십 분) ② Q러닝 → data\\econ_q.json · out\\econ_rl.html (1분).', c: ['node sim\\odds_table.js --games=60', 'node sim\\econ_rl.js --episodes=200000'], w: ['시뮬레이션 → 돈 버는 전략', 'sim'] },
+    { t: '승률표 · 돈 버는 전략 학습', d: '① 덱 강도 · 치트 수별 승률 → data\\odds_table.json (수십 분) ② Q러닝 → data\\econ_q.json · out\\econ_rl.html (몇 분). 학습 환경에는 일일 퀘스트 · 특성 도감 · 가루가 들어 있고, 지금 표보다 나을 때만 바꿉니다 (--force 면 무조건, --fresh 면 처음부터).', c: ['node sim\\odds_table.js --games=60', 'node sim\\econ_rl.js --episodes=200000'], w: ['시뮬레이션 → 돈 버는 전략', 'sim'] },
+    { t: '실제 결과로 승률표 보정', d: '봇이 둔 판마다 data\\game_log.jsonl 에 적히고, 이것으로 칸(중급2 치트 n개 · 상급 치트 n개 · 유저 대전)마다 승률표가 실제보다 얼마나 높거나 낮은지 계산해 data\\calibration.json 에 둡니다. 시연 중에는 100판마다 알아서. AI 대전 · 배팅은 봇 쪽 엔진으로 두는 판이라 주로 승률표의 잡음을 고치고, 유저 대전은 서버가 판정한 진짜 결과입니다.', c: ['node sim\\calibrate.js'], w: ['시뮬레이션 → 실제 결과로 승률표 보정', 'sim'] },
     { t: '검사 전부', d: '검사 1 · 2 · 3을 이어서 (몇 분). 검사 4는 따로.', c: ['check.bat', 'npm run check'], w: ['검사', 'test'] },
     { t: '검사 하나씩', d: '1 시뮬레이션 기반 · 2 판단 로직 · 3 가짜 서버로 봇 · 4 브라우저 봇 입력 차단', c: ['node tests\\check_stage1.js 120', 'node tests\\check_stage2.js', 'node tests\\check_bots.js 4 3', 'node tests\\check_gate.js'], w: ['검사', 'test'] },
   ] },

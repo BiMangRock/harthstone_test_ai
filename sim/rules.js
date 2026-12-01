@@ -17,10 +17,18 @@ const SHOP = (shopJs && shopJs.SHOP) || {
   RATES: { '일반': 700, '희귀': 220, '특급': 65, '전설': 15 },
   GUARANTEE_MIN: '희귀', PITY_EPIC: 10, PITY_LEGEND: 30, DUP_CAP: 2,
 };
-const PROGRESS = (progJs && progJs.PROGRESS) || {
+const PROGRESS_DEFAULT = {                                             // 서버 public\js\progress.js (2026-12 기준)
   CRAFT: { '일반': 40, '희귀': 100, '특급': 400, '전설': 1600 },
   DISENCHANT: { '일반': 10, '희귀': 40, '특급': 200, '전설': 800 },
+  PER_DAY: 3, REROLLS: 1, MAX_GAMES_PER_DAY: 0, CODEX_GOLD: 100,
+  QUESTS: [
+    { id: 'win2', stat: 'wins', goal: 2, gold: 60 }, { id: 'play3', stat: 'games', goal: 3, gold: 40 }, { id: 'spell10', stat: 'spells', goal: 10, gold: 50 },
+    { id: 'minion15', stat: 'minions', goal: 15, gold: 50 }, { id: 'attack20', stat: 'attacks', goal: 20, gold: 50 }, { id: 'face40', stat: 'face', goal: 40, gold: 50 },
+    { id: 'power8', stat: 'powers', goal: 8, gold: 40 }, { id: 'big6', stat: 'big', goal: 6, gold: 50 }, { id: 'pvp1', stat: 'pvp', goal: 1, gold: 60 },
+    { id: 'adv1', stat: 'adv', goal: 1, gold: 50 }, { id: 'cheat2', stat: 'cheatWins', goal: 2, gold: 70 },
+  ],
 };
+const PROGRESS = { ...PROGRESS_DEFAULT, ...((progJs && progJs.PROGRESS) || {}) };
 const ECON = (econJs && econJs.ECON) || {
   START_GOLD: 100, EASY_WIN: 10, POOL_START: 100, POOL_MIN: 20, POOL_MAX: 300, POOL_UP: 1.05, POOL_DOWN: 0.95,
   BET_MAX_RATIO: 1.0, BET_TIERS: [150, 200, 300, 400, 500], BET_DEFAULT: 150, RESET_HOUR: 5,

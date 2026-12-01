@@ -11,6 +11,7 @@ const D = require('../sim/deck_rules.js');
 const { getBot } = require('../sim/env.js');
 const { think, chooseMulligan, sleep, safeDecide } = require('./local_game.js');
 const Meta = require('../sim/meta.js');
+const GameLog = require('./gamelog.js');
 const HP = require('../sim/hero_power.js');
 
 const SEL = {   // 게임 화면(index.html · ui.js) 기준. 화면이 바뀌면 여기만 고친다
@@ -146,9 +147,9 @@ class BrowserBot {
   // ---------- 화면 상태 읽기 ----------
   async readState() {
     const s = await this.js(`(() => ({ gold: Economy.get().gold, wallet: ServerStore.wallet, collection: ServerStore.collection || {},
-      deck: (typeof DeckBook !== 'undefined' && DeckBook.get) ? DeckBook.get() : ServerStore.deck, dust: ServerStore.progress ? ServerStore.progress.dust : 0 }))()`).catch(() => null);
+      deck: (typeof DeckBook !== 'undefined' && DeckBook.get) ? DeckBook.get() : ServerStore.deck, dust: ServerStore.progress ? ServerStore.progress.dust : 0, progress: ServerStore.progress || null }))()`).catch(() => null);
     if (!s) return;
-    this.st.gold = s.gold; this.st.dust = s.dust || 0;
+    this.st.gold = s.gold; this.st.dust = s.dust || 0; B.takeProgress(this.st, s.progress);
     const col = D.Collection.fromJSON(s.collection), before = this.st.collection;
     if (before) { let fresh = 0; for (const n of col.names()) fresh += Math.max(0, col.usable(n) - before.usable(n)); if (this.st.games) this.st.newCards += fresh; }
     this.st.collection = col;
@@ -285,6 +286,7 @@ class BrowserBot {
     const before = this.st.gold;
     const res = await this.playBattle();
     await this.readState();
+    GameLog.record({ u: this.account.username, kind, ai: bet ? bet.ai || 'mid' : 'mid', n: bet ? (bet.ai === 'hard' ? R.hardCheatCount(bet.tier) : R.cheatCount(bet.tier)) : 0, s: B.deckStrength(this.st), hp: this.st.heroPower || null, r: res });
     B.afterGame(this.st, kind, res, 0);
     if (this.metrics) { this.metrics.game(kind, res === 1); if (this.st.gold > before) this.metrics.econ.goldWon += this.st.gold - before; }
     this.ev(kind, `${bet ? '배팅' : 'AI 대전'} ${res === 1 ? '승' : res === 0 ? '패' : '무'} · 골드 ${before} → ${this.st.gold}`);
@@ -307,6 +309,7 @@ class BrowserBot {
     this.status('pvp', { last: '유저 대전 중' });
     const before = this.st.gold, res = await this.playBattle();
     await sleep(1000); await this.readState();
+    GameLog.record({ u: this.account.username, kind: 'pvp', ai: 'mid', n: 0, s: B.deckStrength(this.st), hp: this.st.heroPower || null, r: res });
     B.afterGame(this.st, 'pvp', res, 0);
     if (this.metrics) { this.metrics.game('pvp', res === 1); if (this.st.gold > before) this.metrics.econ.goldWon += this.st.gold - before; }
     this.ev('pvp', `유저 대전 ${res === 1 ? '승' : res === 0 ? '패' : '무'} · 골드 ${before} → ${this.st.gold}`);

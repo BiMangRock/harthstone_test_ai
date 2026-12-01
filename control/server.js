@@ -39,6 +39,7 @@ const JOBS = {
                  args: ['sim/economy_sim.js', `--bots=${int(p.bots, 2, 8, 5)}`, `--games=${int(p.games, 5, 300, 60)}`, `--bench=${p.fast ? 60 : 120}`, `--benchEvery=${int(p.every, 3, 50, 15)}`, ...(p.fast ? ['--fast'] : [])] }),
   deckOpt:     (p) => ({ title: `덱 최적화 (추천 덱, ${int(p.rounds, 1, 20, 6)}라운드)`, args: ['sim/deck_opt.js', 'default', `--rounds=${int(p.rounds, 1, 20, 6)}`, '--out=decks/opt_ui.json'] }),
   oddsTable:   (p) => ({ title: `승률표 다시 재기 (치트 수별, ${int(p.games, 20, 400, 60)}판)`, args: ['sim/odds_table.js', `--games=${int(p.games, 20, 400, 60)}`] }),
+  calibrate:   () => ({ title: '실제 결과로 승률표 보정', args: ['sim/calibrate.js'] }),
   econRl:      (p) => ({ title: `돈 버는 전략 강화학습 (${int(p.episodes, 1000, 1000000, 200000)}판)`, args: ['sim/econ_rl.js', `--episodes=${int(p.episodes, 1000, 1000000, 200000)}`] }),
   cardValues:  (p) => ({ title: `카드 가치표 + 시너지 표 다시 만들기 (${int(p.games, 500, 100000, 5000)}판)`, args: ['sim/card_values.js', `--games=${int(p.games, 500, 100000, 5000)}`] }),
   mulligan:    (p) => ({ title: `멀리건 방식 비교 (${int(p.pairs, 50, 5000, 400)}쌍)`, args: ['sim/mulligan.js', `--pairs=${int(p.pairs, 50, 5000, 400)}`, '--gauntlet=fast'] }),
@@ -87,7 +88,8 @@ function ready() {
   const has = p => fs.existsSync(path.join(ROOT, p));
   let pw = false; try { require.resolve('playwright', { paths: [ROOT] }); pw = true; } catch (_) {}
   const models = (() => { try { return fs.readdirSync(path.join(ROOT, 'models')).filter(m => has(`models/${m}/best.json`)); } catch (_) { return []; } })();
-  return { ws: has('node_modules/ws'), playwright: pw, models, cardValues: has('data/card_values.json'), serverRules: has('core/server_js/shop.js'), oddsTable: has('data/odds_table.json'), econQ: has('data/econ_q.json') };
+  let logN = 0; try { logN = fs.readFileSync(path.join(ROOT, 'data', 'game_log.jsonl'), 'utf8').split('\n').filter(Boolean).length; } catch (_) {}
+  return { gameLog: logN, calibrated: has('data/calibration.json'), ws: has('node_modules/ws'), playwright: pw, models, cardValues: has('data/card_values.json'), serverRules: has('core/server_js/shop.js'), oddsTable: has('data/odds_table.json'), econQ: has('data/econ_q.json') };
 }
 async function state(withLogs) {
   const cfg = loadCfg();

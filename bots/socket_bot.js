@@ -5,6 +5,7 @@
 //   행동 사이에 사람처럼 생각하는 시간(speed)을 둔다. 409(다른 곳에서 먼저 저장)는 다시 불러와 이어서 한다.
 const { Api } = require('./api.js');
 const Meta = require('../sim/meta.js');
+const GameLog = require('./gamelog.js');
 const HP = require('../sim/hero_power.js');
 const { getBot } = require('../sim/env.js');
 const B = require('../sim/brain.js');
@@ -69,6 +70,7 @@ class SocketBot {
     const deck = s.data.deck && !D.checkDeck(s.data.deck, st.collection) ? s.data.deck : require('../sim/env.js').E.defaultDeckList();
     if (!this.st || D.deckKey(deck) !== D.deckKey(st.deck)) st.deck = deck;
     st.dust = p.ok ? p.data.dust || 0 : 0;
+    if (p.ok) B.takeProgress(st, p.data);                                            // 오늘 퀘스트 · 특성 도감
     if (sh.ok && sh.data.pity) st.pity = { sinceEpic: sh.data.pity.sinceEpic, sinceLegend: sh.data.pity.sinceLegend };
     st.order = this.order || null;
     this.st = st;
@@ -206,7 +208,9 @@ class SocketBot {
     }
     const r = await this.api.putWallet(next);
     if (!r.ok) { this.ev(kind, `결과 저장 실패 ${r.status}`); await this.load(); }
-    await this.api.reportGame(g.stats, g.beaten);                                      // 퀘스트·특성 도감 (서버가 골드를 더 줄 수 있음)
+    const rep = await this.api.reportGame(g.stats, g.beaten);                         // 퀘스트·특성 도감 (서버가 골드를 더 줄 수 있음)
+    if (rep && rep.ok) B.takeProgress(this.st, rep.data);
+    GameLog.record({ u: this.account.username, kind, ai: kind === 'bet' ? plan.ai || 'mid' : 'mid', n: cheatIds.length, s: B.deckStrength(this.st), hp: this.st.heroPower || null, r: g.result });
     B.afterGame(this.st, kind, g.result, 0); this.st.gold = (this.api.wallet || next).gold;
     if (this.metrics) { this.metrics.game(kind, g.result === 1); this.metrics.econ.goldWon += pay; }
     this.ev(kind, `${kind === 'bet' ? '배팅' : 'AI 대전'} ${g.result === 1 ? '승' : g.result === 0 ? '패' : '무'} (${g.turns}턴)${pay ? ` +${pay}G` : ''}`);
@@ -297,7 +301,8 @@ class SocketBot {
     const won = !!result.youWon;
     stats.wins = won ? 1 : 0;
     await this.api.save();                                                            // 보상은 서버가 지갑에 넣었다 → 새 rev 받기
-    await this.api.reportGame(stats, []);
+    const rep = await this.api.reportGame(stats, []); if (rep && rep.ok) B.takeProgress(this.st, rep.data);
+    GameLog.record({ u: this.account.username, kind: 'pvp', ai: 'mid', n: 0, s: B.deckStrength(this.st), hp: this.st.heroPower || null, r: won ? 1 : result.draw ? 0.5 : 0 });
     B.afterGame(this.st, 'pvp', won ? 1 : result.draw ? 0.5 : 0, 0); this.st.gold = this.api.wallet.gold;
     if (this.metrics) { this.metrics.game('pvp', won); this.metrics.econ.goldWon += result.reward || 0; }
     this.ev('pvp', `유저 대전 ${won ? '승' : '패'} (${result.reason || '끝'})${result.reward ? ` +${result.reward}G` : ''}`);

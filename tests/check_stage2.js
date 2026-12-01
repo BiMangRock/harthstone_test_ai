@@ -1,6 +1,8 @@
 'use strict';
 // 2단계 검증 (빠른 것만): 팩 확률 · 배팅 수학 · 상점 판단 · 가치표 덱 · 두뇌 · 지시 · 덱 개선(멀리건·영웅 능력·메타·시너지)
 process.env.META_DECKS = require('node:path').join(require('node:os').tmpdir(), `meta_${process.pid}.json`);
+process.env.GAME_LOG = require('node:path').join(require('node:os').tmpdir(), `gamelog_${process.pid}.jsonl`);
+process.env.CALIBRATION = require('node:path').join(require('node:os').tmpdir(), `calib_${process.pid}.json`);
 const R = require('../sim/rules.js');
 const D = require('../sim/deck_rules.js');
 const CV = require('../sim/card_values.js');
@@ -105,6 +107,26 @@ const asyncPart = (async () => {
   const h = await HP.choose(deck, { screen: scr, confirm: scr, games: 4, pairs: 4 }); scr.close();
   ok(h.rows.length === HP.IDS.length && (h.heroPower === 'random' || HP.IDS.includes(h.heroPower)), `영웅 능력 고르기: 13개 다 둬 봄 → ${h.note}`);
   require('node:fs').rmSync(process.env.META_DECKS, { force: true });
+
+  console.log('8) 경제 학습 환경 · 실제 결과 보정');
+  const RL = require('../sim/econ_rl.js'), OT = require('../sim/odds_table.js'), GL = require('../bots/gamelog.js'), Cal = require('../sim/calibrate.js'), fs = require('node:fs');
+  { const rng = mulberry32(7), st = RL.newState(0.75, { rng });
+    ok(st.quests.length === 3 && !st.quests.some(q => q.id === 'adv1'), `하루 퀘스트 3개 · 모험 퀘스트는 바꿈 (${st.quests.map(q => q.id)})`);
+    const g0 = st.gold; RL.step(st, 1, rng); RL.step(st, 1, rng); RL.step(st, 1, rng);
+    ok(st.quests.some(q => q.done) || st.gold > g0, '판을 두면 퀘스트가 차고 골드를 받음');
+    st.gold = 100000; let codexGold = 0; for (let i = 0; i < 30; i++) { const c0 = st.codexN, gg = st.gold; RL.step(st, RL.ACTIONS.findIndex(A => A.kind === 'bet' && A.ai === 'mid' && A.tier === 500 && A.frac === 0.1), rng); if (st.codexN > c0) codexGold++; }
+    ok(st.codexN > 0 && codexGold > 0, `배팅에서 이긴 특성은 도감에 (${st.codexN}개)`);
+    const s0 = st.s; for (let i = 0; i < 40; i++) { st.packT = -1; RL.step(st, 2, rng); } ok(st.dust > 0 && st.s > s0, `팩 → 가루 ${Math.round(st.dust)} · 덱 강도 ${s0.toFixed(2)} → ${st.s.toFixed(2)}`);
+    const v1 = RL.newState(0.75, { v1: true, rng }); RL.step(v1, 1, rng); ok(!v1.quests.length && !v1.codexN, '예전 환경(v1)은 퀘스트·도감 없음'); }
+  { const before = OT.winProb(0.8, 'mid', 2), raw = OT.winProbRaw(0.8, 'mid', 2);
+    for (let i = 0; i < 200; i++) GL.record({ u: 't', kind: 'bet', ai: 'mid', n: 2, s: 0.8, r: i < 200 * (raw - 0.25) ? 1 : 0 });   // 실제는 예상보다 25%p 낮게
+    for (let i = 0; i < 30; i++) GL.record({ u: 't', kind: 'ai', ai: 'mid', n: 0, s: null, r: 1 });                                 // 덱 강도 모르는 판은 안 씀
+    const c = Cal.update(), after = OT.winProb(0.8, 'mid', 2);
+    ok(c.mid['2'].games === 200 && c.mid['2'].bias < 0, `보정: 중급2 치트 2개 예상 ${(raw * 100).toFixed(0)}% · 실제 ${(c.mid['2'].real * 100).toFixed(0)}% → bias ${c.mid['2'].bias}`);
+    ok(after < before - 0.1 && after > raw - 0.3, `보정 뒤 승률 ${(before * 100).toFixed(0)}% → ${(after * 100).toFixed(0)}%`);
+    ok(Math.abs(OT.winProb(0.8, 'mid', 4) - OT.winProbRaw(0.8, 'mid', 4)) > 0.01, '판이 없는 칸은 같은 상대 전체 보정을 씀');
+    ok(OT.strengthFromRaw(OT.winProbRaw(0.8, 'mid', 0)) === 0.8, '덱 강도 추정은 보정 전 표 기준');
+    fs.rmSync(process.env.GAME_LOG, { force: true }); fs.rmSync(process.env.CALIBRATION, { force: true }); OT.resetCal(); }
 })();
 
 asyncPart.catch(e => { console.log('  실패 ' + e.stack); fail++; }).then(() => {
