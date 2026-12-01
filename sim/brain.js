@@ -45,7 +45,8 @@ function note(state, kind, text, extra) { state.log.push({ t: Date.now(), g: sta
 //  once = 한 번 하고 자동으로 돌아감 / keep = 다른 지시를 받을 때까지 계속
 const ORDERS = {
   auto:     { icon: '🔄', label: '자동 (성격대로)',   desc: '성격에 따라 알아서' },
-  pvp:      { icon: '⚔️', label: '유저 대전하기',     desc: '유저 대전만' },
+  pvp:      { icon: '⚔️', label: '유저 대전하기',     desc: '유저 대전 일반전만' },
+  rank:     { icon: '🏆', label: '랭크전하기',        desc: '유저 대전 랭크전만 (실제 유저 순위에 들어감)' },
   ai:       { icon: '🤖', label: 'AI 대전하기',       desc: '일반 AI 대전(중급2)만' },
   bet:      { icon: '🎲', label: '배팅하기',          desc: '배당·금액은 봇이 계산 (배당 직접 지정 가능)' },
   money:    { icon: '🧠', label: '최적으로 돈 모으기', desc: '🧠 학습형 전략으로 (성격은 그대로)' },
@@ -78,7 +79,8 @@ function orderLabel(o) {
 // 지시가 있으면 그 지시에 맞는 행동. 행동에 order(지시 id)를 붙여 둔다 → 끝났는지 afterStep 이 본다
 function orderNext(state, persona, rng) {
   const o = state.order, tag = a => (a ? { ...a, order: o.id } : a);
-  if (o.type === 'pvp') return tag({ type: 'pvp', why: '📣 지시: 유저 대전' });
+  if (o.type === 'pvp') return tag({ type: 'pvp', mode: 'normal', why: '📣 지시: 유저 대전 (일반전)' });
+  if (o.type === 'rank') return tag({ type: 'pvp', mode: 'rank', why: '📣 지시: 랭크전' });
   if (o.type === 'ai') return tag({ type: 'ai', why: '📣 지시: AI 대전' });
   if (o.type === 'optimize') return tag({ type: 'optimize', opt: (PERSONAS[persona] || {}).opt || {}, force: true });
   if (o.type === 'rest') return tag({ type: 'rest', ms: o.mode === 'once' ? REST_ONCE_MS : REST_STEP_MS });
@@ -123,7 +125,7 @@ function afterStep(state, action, { played = false } = {}) {
   if (o.type === 'packs' && action.packs) o.left = Math.max(0, o.left - action.packs);
   if (o.mode !== 'once') return null;
   let done = false;
-  if (['pvp', 'ai', 'bet'].includes(o.type)) done = played;
+  if (['pvp', 'rank', 'ai', 'bet'].includes(o.type)) done = played;
   else if (o.type === 'money') done = played || action.type === 'shop';
   else if (o.type === 'optimize') done = action.type === 'optimize';
   else if (o.type === 'packs') done = !!action.final;
@@ -177,6 +179,13 @@ function deckStrength(state) {
   if (!state.odds || state.oddsKey !== D.deckKey(state.deck)) return null;
   return require('./odds_table.js').strengthFromRaw(state.odds.raw ?? state.odds[150]);
 }
+// 랭크전 등급 글자 (서버 rank.js 와 같은 등급표): 🥈 실버 2 · ★1 / 👑 전설 · 12승
+const RANK_TIERS = ['브론즈', '실버', '골드', '플래티넘', '다이아', '전설'], RANK_ICONS = ['🥉', '🥈', '🥇', '💠', '💎', '👑'];
+function rankText(r) {
+  if (!r || !Number.isFinite(r.tier)) return '';
+  if (r.tier >= 5) return `👑 전설 · ${r.legendWins || 0}승${r.place ? ` · ${r.place}위` : ''}`;
+  return `${RANK_ICONS[r.tier]} ${RANK_TIERS[r.tier]} ${r.div} · ★${r.stars || 0}`;
+}
 // 서버 progress 응답 → 오늘 퀘스트 · 도감 수
 function takeProgress(state, p) {
   if (!p) return;
@@ -194,4 +203,4 @@ function gotCards(state, names) {
 }
 function afterOptimize(state, deck, heroPower) { state.deck = deck; state.newCards = 0; state.gamesSinceOpt = 0; state.everOptimized = true; if (heroPower) state.heroPower = heroPower; }
 
-module.exports = { deckStrength, takeProgress, PERSONAS, PERSONA_IDS, ORDERS, normOrder, orderLabel, afterStep, starterCollection, newState, next, nextAuto, note, afterGame, gotCards, afterOptimize };
+module.exports = { rankText, deckStrength, takeProgress, PERSONAS, PERSONA_IDS, ORDERS, normOrder, orderLabel, afterStep, starterCollection, newState, next, nextAuto, note, afterGame, gotCards, afterOptimize };

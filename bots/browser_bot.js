@@ -12,6 +12,7 @@ const { getBot } = require('../sim/env.js');
 const { think, chooseMulligan, sleep, safeDecide } = require('./local_game.js');
 const Meta = require('../sim/meta.js');
 const GameLog = require('./gamelog.js');
+const { loadBotState, saveBotState } = require('./socket_bot.js');
 const HP = require('../sim/hero_power.js');
 
 const SEL = {   // 게임 화면(index.html · ui.js) 기준. 화면이 바뀌면 여기만 고친다
@@ -53,10 +54,12 @@ const GATE_JS = `(() => { if (window.__botGate) return;
     badge.style.background = G.manual ? 'rgba(0,120,40,.85)' : 'rgba(20,20,20,.72)';
     document.documentElement.classList.toggle('__botLocked', !G.manual); };
   const flash = () => { if (!badge || G.manual || Date.now() - flashT < 600) return; flashT = Date.now(); badge.style.outline = '2px solid #ff5050'; setTimeout(() => { if (badge) badge.style.outline = ''; }, 350); };
+  const T = new Set(['pointerdown', 'pointerup', 'click']);
   const block = e => {
+    if (T.has(e.type)) { const t = e.target || {}; (G.trace = G.trace || []).push([e.type, Math.round(e.clientX), Math.round(e.clientY), String(t.id || t.className || t.tagName || '').slice(0, 24)]); if (G.trace.length > 12) G.trace.shift(); }
     if (G.manual) return;
     if (MOUSE.has(e.type) ? near(e) : (e.type.startsWith('key') || e.type === 'beforeinput') && Date.now() < G.keysUntil) return;
-    e.stopImmediatePropagation(); if (e.cancelable) e.preventDefault(); G.blocked++; if (e.type === 'mousedown' || e.type === 'keydown' || e.type === 'touchstart') flash();
+    e.stopImmediatePropagation(); if (e.cancelable) e.preventDefault(); G.blocked++; (G.log = G.log || []).push([e.type, Math.round(e.clientX), Math.round(e.clientY)]); if (G.log.length > 30) G.log.shift(); if (e.type === 'mousedown' || e.type === 'keydown' || e.type === 'touchstart') flash();
   };
   for (const t of [...MOUSE, ...OTHER]) window.addEventListener(t, block, { capture: true, passive: false });
   G.allow = (pts, ms) => { G.pts = pts; G.until = Date.now() + (ms || 4000); };
@@ -93,7 +96,7 @@ class BrowserBot {
   status(state, extra = {}) {
     if (state !== 'manual' && state !== 'paused') this.state = state;
     if (!this.metrics) return; const s = this.st;
-    this.metrics.bot(this.name, { kind: 'browser', username: this.account.username, heroPower: s.heroPower ? HP.info(s.heroPower) : '', manual: this.manual, order: B.orderLabel(this.order), persona: B.PERSONAS[this.persona] ? `${B.PERSONAS[this.persona].icon} ${B.PERSONAS[this.persona].label}` : this.persona, state, gold: s.gold, dust: s.dust, games: s.games, wins: s.wins, packs: s.packs,
+    this.metrics.bot(this.name, { kind: 'browser', rank: this.rankText || '', username: this.account.username, heroPower: s.heroPower ? HP.info(s.heroPower) : '', manual: this.manual, order: B.orderLabel(this.order), persona: B.PERSONAS[this.persona] ? `${B.PERSONAS[this.persona].icon} ${B.PERSONAS[this.persona].label}` : this.persona, state, gold: s.gold, dust: s.dust, games: s.games, wins: s.wins, packs: s.packs,
       cards: s.collection ? s.collection.size() : 0, clicks: this.clicks, fallbacks: this.fallbacks, ...extra });
   }
   // ---------- 마우스 ----------
@@ -127,9 +130,7 @@ class BrowserBot {
     return box;
   }
   async clickEl(loc) {
-    const box = await this.ensureVisible(loc); if (!box) return false;
-    const x = box.x + box.width * (0.35 + Math.random() * 0.3), y = box.y + box.height * (0.35 + Math.random() * 0.3);
-    await this.moveTo(x, y); if (this.speed === 'human') await sleep(60 + Math.random() * 140);
+    if (!(await this.settleOn(loc))) return false; if (this.speed === 'human') await sleep(60 + Math.random() * 140);
     await this.allow([[this.mouse.x, this.mouse.y]], 3000);
     await this.page.mouse.down(); await sleep(40 + Math.random() * 60); await this.page.mouse.up(); this.clicks++;
     return true;
@@ -155,10 +156,17 @@ class BrowserBot {
     this.st.collection = col;
     if (Array.isArray(s.deck) && s.deck.length === 30 && !D.checkDeck(s.deck, col)) this.st.deck = s.deck;
   }
+  // 지금 화면의 판. 유저 대전은 game.settled 가 처음부터 true 라서(pvpclient.js) 끝났는지는 view.over 로만 본다
   battle() {
     return this.js(`(() => { if (typeof view === 'undefined' || !view || typeof game === 'undefined' || !game) return null;
-      return { view, my: MY, busy: !!ui.busy, anim: !!ui.anim, over: !!(view.over || game.settled), mode: game.mode, turn: view.turn,
+      const pvp = game.mode === 'pvp';
+      return { view, my: MY, busy: !!ui.busy, anim: !!ui.anim, over: pvp ? !!view.over : !!(view.over || game.settled), mode: game.mode, turn: view.turn,
         mull: !!document.querySelector('#mulliganModal.show'), overlay: !!document.querySelector('#overlay.show'), menu: !document.getElementById('menu').classList.contains('hidden') }; })()`).catch(() => null);
+  }
+  // 유저 대전 화면 상태: 대기열에 있나 · 버튼을 누를 수 있나 · 판이 있나
+  pvpState() {
+    return this.js(`(() => { const b = document.getElementById('pvpFindBtn'), live = typeof game !== 'undefined' && game && game.mode === 'pvp' && typeof view !== 'undefined' && view && !view.over;
+      return { live: !!live, queued: !!(b && b.classList.contains('waiting')), ready: !!(b && !b.disabled), msg: (document.getElementById('pvpMsg') || {}).textContent || '' }; })()`).catch(() => ({}));
   }
   sig(b) { const v = b.view; return JSON.stringify([v.me.hand.length, v.me.board.map(m => m.id + ':' + m.hp + (m.attacked ? 'a' : '')), v.opp.board.map(m => m.id + ':' + m.hp), v.me.mana, v.turn, v.opp.hp, v.me.hp, !!v.pending, b.over]); }
 
@@ -173,14 +181,27 @@ class BrowserBot {
       this.page.on('dialog', d => d.dismiss().catch(() => {}));
       await this.login();
       if (this.thumbs && this.metrics) this.thumbTimer = setInterval(() => this.page.screenshot({ type: 'jpeg', quality: 45, scale: 'css' }).then(b => this.metrics.thumb(this.name, b.toString('base64'))).catch(() => {}), 2000);
-      await this.readState(); this.ev('login', `화면 접속 · 골드 ${this.st.gold}`);
+      this.restore(); await this.readState(); await this.applyHeroPower(); await this.loadRank();
+      this.ev('login', `화면 접속 · 골드 ${this.st.gold}${this.prevGames ? ` · 지난번까지 ${this.prevGames}판` : ''}`);
       while (this.running && this.st.games < this.maxGames) {
         if (this.paused || this.manual) { await this.hold(); continue; }
-        await this.step(); await sleep(think(this.speed, { legal: [] }) / 2);
+        await this.step(); this.persist(); await sleep(think(this.speed, { legal: [] }) / 2);
       }
       this.status('stopped');
     } catch (e) { this.status('error', { error: e.message }); this.ev('error', e.message); }
-    finally { this.running = false; clearInterval(this.thumbTimer); }
+    finally { this.running = false; clearInterval(this.thumbTimer); this.persist(); }
+  }
+  // 봇 기억 (bots\state\<아이디>.json, 소켓 봇과 같은 파일): 누적 판·승·팩·제작, 덱 최적화 진행, 영웅 능력, 결정 기록
+  restore() {
+    const sv = loadBotState(this.account.username); if (!sv || !sv.stats) return;
+    for (const k of ['games', 'wins', 'packs', 'crafted', 'newCards', 'gamesSinceOpt']) if (Number.isFinite(sv.stats[k])) this.st[k] = sv.stats[k];
+    this.st.everOptimized = !!sv.stats.everOptimized; this.st.heroPower = sv.stats.heroPower || null; if (Array.isArray(sv.log)) this.st.log = sv.log; this.prevGames = this.st.games;
+  }
+  persist() {
+    const s = this.st, sv = loadBotState(this.account.username) || {};
+    saveBotState(this.account.username, { ...sv, persona: this.persona, at: new Date().toISOString(),          // 소켓 봇의 로그인 세션(cookie)은 그대로 둔다
+      stats: { everOptimized: !!s.everOptimized, heroPower: s.heroPower || null, games: s.games, wins: s.wins, packs: s.packs, crafted: s.crafted, newCards: s.newCards, gamesSinceOpt: s.gamesSinceOpt, gold: s.gold, cards: s.collection ? s.collection.size() : 0 },
+      log: (s.log || []).slice(-60) });
   }
   async stop() { this.running = false; clearInterval(this.thumbTimer); try { await this.ctx.close(); } catch (_) {} }
   async login() {
@@ -192,11 +213,19 @@ class BrowserBot {
     await p.waitForURL(u => !/login/.test(String(u)), { timeout: 15000 });
     await this.ready();
   }
-  async ready() { await this.page.waitForFunction(`typeof ServerStore !== 'undefined' && ServerStore.wallet && typeof Economy !== 'undefined'`, null, { timeout: 30000 }); await sleep(800); }
-  async toMenu() { await this.js(`(() => { try { if (typeof goToMenu === 'function' && document.querySelector('#overlay.show')) goToMenu(); } catch (_) {} document.getElementById('menu').classList.remove('hidden'); showScreen('main'); })()`).catch(() => {}); await sleep(300); }
+  // 화면 준비: 저장 불러오기 + 로그인 직후 인트로 연출(#introSplash)이 끝날 때까지. 연출은 사람처럼 한 번 눌러 넘긴다
+  //  (12/1 실제 서버에서 확인: 연출이 메뉴를 덮고 있어 첫 클릭이 연출 넘기기에 먹혀 유저 대전 화면이 안 열렸다)
+  async ready() {
+    await this.page.waitForFunction(`typeof ServerStore !== 'undefined' && ServerStore.wallet && typeof Economy !== 'undefined'`, null, { timeout: 30000 }); await sleep(800);
+    if (await this.page.locator('#introSplash').count()) { await sleep(1200); if (await this.page.locator('#introSplash').count()) await this.click('#introSplash', { timeout: 1000 }); }
+    await this.page.waitForFunction(() => !document.getElementById('introSplash'), null, { timeout: 12000 }).catch(() => {});
+  }
+  // 메뉴로. 진행 중인 유저 대전이 있으면 화면을 가리지 않는다 (가리면 봇이 판을 못 봄)
+  async toMenu() { await this.js(`(() => { if (typeof game !== 'undefined' && game && game.mode === 'pvp' && typeof view !== 'undefined' && view && !view.over) return; try { if (typeof goToMenu === 'function' && document.querySelector('#overlay.show')) goToMenu(); } catch (_) {} document.getElementById('menu').classList.remove('hidden'); showScreen('main'); })()`).catch(() => {}); await sleep(300); }
 
   async step() {
     await this.readState();
+    { const p = await this.pvpState(); if (p.live) { this.ev('pvp', '진행 중인 유저 대전이 있어 이어서 함'); return this.doPvp(null, true).catch(e => this.ev('error', 'pvp: ' + e.message)); } }
     const a = B.next(this.st, this.persona), g0 = this.st.games;
     if (a.why && a.order) this.status(this.state, { last: a.why });
     try {
@@ -204,7 +233,7 @@ class BrowserBot {
       else if (a.type === 'optimize') await this.doOptimize(a.opt);
       else if (a.type === 'odds') { this.status('thinking'); this.st.odds = await this.planner.odds(this.st.deck, this.st.heroPower); this.st.oddsKey = D.deckKey(this.st.deck); }
       else if (a.type === 'rest') { const o = this.order; this.status('idle', { last: '💤 쉬는 중 (지시)' }); const t = Date.now(); while (this.running && Date.now() - t < a.ms && this.order === o) await sleep(500); }
-      else if (a.type === 'pvp') await this.doPvp();
+      else if (a.type === 'pvp') await this.doPvp(a.mode);
       else await this.doAi(a.type === 'bet' ? a : null);
     } catch (e) { this.ev('error', `${a.type}: ${e.message}`); await this.toMenu(); await sleep(1500); }
     const msg = B.afterStep(this.st, a, { played: this.st.games > g0 });
@@ -294,27 +323,47 @@ class BrowserBot {
   }
 
   // ---------- 유저 대전 ----------
-  async doPvp() {
-    this.status('queue', { last: '상대 찾는 중' });
-    await this.toMenu();
-    if (!(await this.clickText('유저 대전'))) await this.fallback('유저 대전 화면', `PvpClient.openScreen()`);
-    await sleep(1500);
-    if (!(await this.click(SEL.pvpFind, { timeout: 5000 }))) { this.ev('pvp', '상대 찾기 버튼을 못 누름'); return; }
-    const t0 = Date.now();
-    while (this.running) {
-      const b = await this.battle(); if (b && b.mode === 'pvp' && !b.over) break;
-      if (Date.now() - t0 > this.queueTimeoutMs) { await this.click(SEL.pvpFind); this.ev('pvp', '상대 없음 → 취소'); return; }
-      await sleep(700);
+  // mode: 'normal'(일반전) | 'rank'(랭크전). resume: 이미 판에 들어가 있음
+  async doPvp(mode = 'normal', resume = false) {
+    const md = mode === 'rank' ? 'rank' : 'normal', label = md === 'rank' ? '랭크전' : '일반전';
+    if (!resume) {
+      this.status('queue', { last: `${label} 상대 찾는 중` });
+      await this.toMenu();
+      if (!(await this.clickText('유저 대전'))) await this.fallback('유저 대전 화면', `PvpClient.openScreen()`);
+      await sleep(800);
+      if (!(await this.click(`#pvpModes button[data-mode="${md}"]`, { timeout: 3000 }))) await this.fallback(`${label} 고르기`, `document.querySelector('#pvpModes button[data-mode="${md}"]').click()`);
+      // 서버와 연결되어야 버튼이 켜진다
+      await this.page.waitForFunction(() => { const b = document.getElementById('pvpFindBtn'); return b && !b.disabled; }, null, { timeout: 15000 }).catch(() => {});
+      let p = await this.pvpState();
+      if (!p.live && !p.queued) {
+        if (!(await this.click(SEL.pvpFind, { timeout: 3000 }))) await this.fallback('상대 찾기', `document.getElementById('pvpFindBtn').click()`);
+        for (let k = 0; k < 120 && this.running; k++) { await sleep(500); p = await this.pvpState(); if (p.live || p.queued) break; }   // 대기열 들어가기 전에 그림을 전부 미리 받는다 (실제 서버: 20초 안팎)
+        if (!p.live && !p.queued) { this.ev('pvp', `대기열에 못 들어감${p.msg ? ': ' + p.msg : ''}`); return; }
+      }
+      const t0 = Date.now();
+      while (this.running) {
+        p = await this.pvpState(); if (p.live) break;
+        if (Date.now() - t0 > this.queueTimeoutMs) {
+          if (p.queued) { await this.click(SEL.pvpFind, { timeout: 2000 }); await sleep(1500); }   // 대기 중일 때만 눌러서 취소
+          p = await this.pvpState(); if (p.live) break;                                            // 취소하는 순간 잡혔으면 그 판을 한다
+          this.ev('pvp', `${label} 상대 없음 → 취소`); return;
+        }
+        await this.hold(); await sleep(700);
+      }
     }
-    this.status('pvp', { last: '유저 대전 중' });
+    this.status('pvp', { last: `${label} 중` });
     const before = this.st.gold, res = await this.playBattle();
     await sleep(1000); await this.readState();
-    GameLog.record({ u: this.account.username, kind: 'pvp', ai: 'mid', n: 0, s: B.deckStrength(this.st), hp: this.st.heroPower || null, r: res });
-    B.afterGame(this.st, 'pvp', res, 0);
+    GameLog.record({ u: this.account.username, kind: 'pvp', ai: 'mid', n: 0, s: B.deckStrength(this.st), hp: this.st.heroPower || null, r: res, rank: md === 'rank' ? 1 : 0 });
+    B.afterGame(this.st, 'pvp', res, 0); this.persist();
     if (this.metrics) { this.metrics.game('pvp', res === 1); if (this.st.gold > before) this.metrics.econ.goldWon += this.st.gold - before; }
-    this.ev('pvp', `유저 대전 ${res === 1 ? '승' : res === 0 ? '패' : '무'} · 골드 ${before} → ${this.st.gold}`);
-    await this.toMenu();
+    if (md === 'rank') await this.loadRank();
+    this.ev('pvp', `${label} ${res === 1 ? '승' : res === 0 ? '패' : '무'} · 골드 ${before} → ${this.st.gold}${md === 'rank' && this.rankText ? ' · ' + this.rankText : ''}`);
+    await this.closeResult(); await this.toMenu();
   }
+  async loadRank() { try { const me = await this.js(`fetch('/api/pvp/ranking').then(r => r.ok ? r.json() : null).then(d => d && d.me)`); if (me) { this.rank = me; this.rankText = B.rankText(me); this.status(this.state); } } catch (_) {} }
+  // 판 끝 결과 창 닫기 (유저 대전은 결과 창이 남아 있음)
+  async closeResult() { await this.js(`(() => { try { if (document.querySelector('#overlay.show') && typeof goToMenu === 'function') goToMenu(); } catch (_) {} })()`).catch(() => {}); await sleep(500); }
 
   // ---------- 한 판 (AI·배팅·유저 대전 공통: 화면 안의 판) ----------
   async playBattle() {
@@ -330,8 +379,13 @@ class BrowserBot {
       const { a, by } = safeDecide(pilot, b.view, (who, e) => { const k = who + e.message; this.errSeen = this.errSeen || new Set(); if (!this.errSeen.has(k)) { this.errSeen.add(k); this.ev('error', `${who === 'pilot' ? '학습 봇 판단 오류 → 규칙 봇이 대신' : '규칙 봇 오류'}: ${e.message}`); } });
       const ok = await this.doAction(a, b);
       try { require('node:fs').mkdirSync(require('node:path').join(__dirname, '..', 'out'), { recursive: true }); require('node:fs').appendFileSync(require('node:path').join(__dirname, '..', 'out', 'pvp_trace.log'), `[${new Date().toISOString().slice(11, 23)}] ${this.name}(브라우저) ${b.mode} 턴 ${b.turn}/내 ${b.my} busy ${b.busy} 행동수 ${(b.view.legal || []).length} → ${JSON.stringify(a)} (${by}) 클릭 ${ok ? '성공' : '실패→직접 호출'}\n`); } catch (_) {}
-      if (!ok) { stuck++; await this.fallback(`행동 ${a.type}`, `(() => { ui.selected = null; ui.place = null; ui.pending = null; ui.busy = false; return playerAction(${JSON.stringify(a)}); })()`); }
-      else stuck = 0;
+      if (!ok) {                                                                       // 클릭이 안 먹은 것 같으면: 그래도 화면이 바뀌었으면 넘어가고, 아니면 함수를 직접 부른다
+        const n = await this.battle(), moved = !n || n.over || this.sig(n) !== this.sig(b) || n.turn !== b.turn || n.busy || n.anim;
+        if (!moved && process.env.BOT_DEBUG) { const k = (this.dbgN = (this.dbgN || 0) + 1); if (k <= 6) { await this.page.screenshot({ path: require('node:path').join(__dirname, '..', 'out', `dbg_${this.account.username}_${k}.png`) }).catch(() => {});
+          const info = await this.js(`JSON.stringify({ trace: (window.__botGate.trace || []).slice(-6), gate: (window.__botGate.log || []).slice(-4), ui: { sel: ui.selected, place: ui.place && { id: ui.place.cardId, pos: ui.place.pos }, pend: ui.pending && ui.pending.cardId, busy: ui.busy, drag: !!ui.dragging }, mouse: ${JSON.stringify(this.mouse)} })`).catch(() => '');
+          require('node:fs').appendFileSync(require('node:path').join(__dirname, '..', 'out', 'dbg_actions.log'), `${k} ${JSON.stringify(a)} ${info}\n`); } }
+        if (!moved) { stuck++; await this.fallback(`행동 ${a.type}`, `(() => { ui.selected = null; ui.place = null; ui.pending = null; ui.busy = false; return playerAction(${JSON.stringify(a)}); })()`); }
+      } else stuck = 0;
       await this.waitChange(b, 4000);
     }
     return 0.5;
@@ -358,31 +412,79 @@ class BrowserBot {
     const p = this.page; if (!t) return null;
     if (t.kind === 'hero') return p.locator(t.seat === b.my ? SEL.myHero : SEL.oppHero).first();
     if (t.kind === 'minion') return p.locator(`${t.seat === b.my ? SEL.myZone : SEL.oppZone} .card[data-id="${t.id}"]`).first();
-    if (t.kind === 'hand') { const i = b.view.me.hand.findIndex(c => c.id === t.id); return i < 0 ? null : p.locator(SEL.hand).nth(i); }
+    if (t.kind === 'hand') return p.locator(`#hand .card[data-id="${t.id}"]`).first();
     return null;
   }
-  // 행동 하나를 클릭으로. 화면이 바뀌면 true
+  // 요소 안에서 화면에 보이는 곳 (손패처럼 아래가 화면 밖으로 나간 카드는 위쪽을 잡는다)
+  //  부채꼴 손패처럼 카드가 기울거나 겹치면 상자 가운데가 빈 곳일 수 있다 → 상자 안 여러 점 중 그 요소가 실제로 맨 위에 있는 점을 고른다
+  async grabPoint(loc) {
+    const box = await this.ensureVisible(loc); if (!box) return null;
+    const vp = this.page.viewportSize() || { width: 1280, height: 720 };
+    const hit = await loc.evaluate((el, vh) => {
+      const r = el.getBoundingClientRect(), top = Math.max(2, r.top), bot = Math.min(vh - 4, r.bottom), pts = [];
+      for (const fy of [0.35, 0.25, 0.5, 0.15, 0.65, 0.8]) for (const fx of [0.5, 0.4, 0.6, 0.3, 0.7]) pts.push([r.left + r.width * fx, top + (bot - top) * fy]);
+      for (const [x, y] of pts) { const at = document.elementFromPoint(x, y); if (at && (at === el || el.contains(at))) return [Math.round(x), Math.round(y)]; }
+      return null; }, vp.height).catch(() => null);
+    if (hit) return { x: hit[0] + Math.round((Math.random() - 0.5) * 4), y: hit[1] + Math.round((Math.random() - 0.5) * 4) };
+    const top = Math.max(0, box.y), bot = Math.min(vp.height - 4, box.y + box.height);
+    return { x: Math.round(box.x + box.width / 2), y: Math.round(top + (bot - top) * 0.35) };
+  }
+  // 끌기: 잡고 → 끌고 → 놓기 (게임의 하스스톤식 조작. 손패 카드 내기 · 공격 · 대상 고르기)
+  // 손패는 마우스를 올리면 카드가 들리고 옆 카드가 밀린다(12/1 실제 화면) → 도착한 뒤 다시 재서, 그 카드가 마우스 아래 있을 때 누른다
+  async settleOn(loc) {
+    let a = await this.grabPoint(loc); if (!a) return null;
+    await this.moveTo(a.x, a.y);
+    for (let k = 0; k < 4; k++) {
+      await sleep(this.speed === 'human' ? 160 : 120);
+      const on = await loc.evaluate((el, [x, y]) => { const at = document.elementFromPoint(x, y); return !!at && (at === el || el.contains(at)); }, [this.mouse.x, this.mouse.y]).catch(() => false);
+      if (on) return this.mouse;
+      a = await this.grabPoint(loc); if (!a) return null;
+      await this.moveTo(a.x, a.y);
+    }
+    return this.mouse;
+  }
+  async drag(fromLoc, to) {
+    if (!to || !(await this.settleOn(fromLoc))) return false;
+    if (this.speed === 'human') await sleep(60 + Math.random() * 100);
+    await this.allow([[this.mouse.x, this.mouse.y]], 3000); await this.page.mouse.down();
+    await this.moveTo(to.x, to.y); if (this.speed === 'human') await sleep(60 + Math.random() * 100);
+    await this.allow([[this.mouse.x, this.mouse.y]], 3000); await this.page.mouse.up(); this.clicks++;
+    return true;
+  }
+  async pointOf(loc) { return loc ? this.grabPoint(loc) : null; }
+  // 내 전장 위 놓을 곳 (하수인은 오른쪽 끝, 주문은 가운데)
+  async boardPoint(spell) {
+    const z = await this.ensureVisible(this.page.locator(SEL.myZone).first()); if (!z) return null;
+    return { x: Math.round(spell ? z.x + z.width / 2 : z.x + z.width - 30), y: Math.round(z.y + z.height / 2) };
+  }
+  // 행동 하나를 마우스로. 화면이 바뀌면 true. 유저 대전은 서버를 거쳐 결과·연출이 오므로 더 오래 기다린다
   async doAction(a, b) {
-    const p = this.page, v = b.view;
+    const p = this.page, v = b.view, W = b.mode === 'pvp' ? 7000 : 3000;
     const go = async loc => loc && await this.clickEl(loc);
-    if (a.type === 'END_TURN') return (await this.click(SEL.endTurn)) && this.waitChange(b, 2500);
-    if (a.type === 'CHOOSE') return (await go(p.locator(SEL.discover).nth(a.index))) && this.waitChange(b, 2500);
-    if (a.type === 'TARGET') return (await go(this.targetLoc(a.target, b))) && this.waitChange(b, 2500);
-    if (a.type === 'ATTACK' || a.type === 'HERO_ATTACK') {
+    if (a.type === 'END_TURN') return (await this.click(SEL.endTurn)) && this.waitChange(b, W);
+    if (a.type === 'CHOOSE') return (await go(p.locator(SEL.discover).nth(a.index))) && this.waitChange(b, W);
+    if (a.type === 'TARGET') return (await go(this.targetLoc(a.target, b))) && this.waitChange(b, W);
+    if (a.type === 'ATTACK' || a.type === 'HERO_ATTACK') {                           // 내 하수인(영웅)을 적에게 끌어다 놓기
       const src = a.type === 'ATTACK' ? p.locator(`${SEL.myZone} .card[data-id="${a.attackerId}"]`).first() : p.locator(SEL.myHero).first();
-      if (!(await go(src))) return false; await sleep(250);
-      return (await go(this.targetLoc(a.target, b))) && this.waitChange(b, 2500);
+      return (await this.drag(src, await this.pointOf(this.targetLoc(a.target, b)))) && this.waitChange(b, W);
+    }
+    if (a.type === 'HERO_POWER') {                                                    // 대상 없음: 누르기 / 대상 있음: 버튼에서 대상으로 끌기
+      const btn = p.locator('#myPower').first();
+      if (!a.target) return (await go(btn)) && this.waitChange(b, W);
+      return (await this.drag(btn, await this.pointOf(this.targetLoc(a.target, b)))) && this.waitChange(b, W);
     }
     if (a.type === 'PLAY_CARD') {
-      const i = v.me.hand.findIndex(c => c.id === a.cardId), card = v.me.hand[i]; if (i < 0) return false;
-      if (!(await go(p.locator(SEL.hand).nth(i)))) return false; await sleep(300);
-      if (card.type !== 'spell' && v.me.board.length) {                                // 하수인: 놓을 자리 (오른쪽 끝)
-        const z = await this.ensureVisible(p.locator(SEL.myZone).first()); if (z) { await this.moveTo(z.x + z.width - 20, z.y + z.height / 2); await this.allow([[this.mouse.x, this.mouse.y]], 3000); await p.mouse.down(); await p.mouse.up(); this.clicks++; await sleep(300); }
+      const card = v.me.hand.find(c => c.id === a.cardId); if (!card) return false;
+      const src = p.locator(`#hand .card[data-id="${a.cardId}"]`).first();
+      if (card.type === 'spell' && a.target) return (await this.drag(src, await this.pointOf(this.targetLoc(a.target, b)))) && this.waitChange(b, W);   // 대상 주문: 대상에 놓기
+      if (!(await this.drag(src, await this.boardPoint(card.type === 'spell')))) return false;                                                       // 하수인 · 대상 없는 주문: 전장에 놓기
+      if (a.target) {                                                                 // 전투의 함성 대상: 놓은 뒤 대상 누르기
+        await this.page.waitForFunction(() => typeof ui !== 'undefined' && (ui.pending || !ui.busy), null, { timeout: 3000 }).catch(() => {});
+        await sleep(300); await go(this.targetLoc(a.target, b));
       }
-      if (a.target) { await sleep(200); await go(this.targetLoc(a.target, b)); }
-      return this.waitChange(b, 2500);
+      return this.waitChange(b, W);
     }
-    return false;                                                                       // HERO_POWER 등: 직접 호출로
+    return false;
   }
 }
 

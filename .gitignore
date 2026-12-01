@@ -8,3 +8,4 @@ bots/orders.json
 data/meta_decks.json
 data/game_log.jsonl
 data/calibration.json
+bots/check_accounts.json

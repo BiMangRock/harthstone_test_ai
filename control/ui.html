@@ -220,6 +220,7 @@ table.t{width:100%;border-collapse:collapse;font-size:13px}table.t td,table.t th
     <tr><td><b>검사 2: 판단 로직</b></td><td class="hint">팩 확률 · 배팅 수학 · 상점 · 두뇌 · 지시 · 멀리건 · 영웅 능력 · 메타 · 시너지 (몇 초)</td><td><button data-run="check2">실행</button></td></tr>
     <tr><td><b>검사 3: 가짜 서버로 봇</b></td><td class="hint">계정 만들기 · 소켓 봇 4명 × 3판 · 지시 따르기 · 동시성 시나리오 6개 (몇 분)</td><td><button data-run="checkBots">실행</button></td></tr>
     <tr><td><b>검사 4: 브라우저 봇 입력 차단</b></td><td class="hint">진짜 마우스·키보드 무시 · 봇 클릭은 됨 · 「내가 조작」 (몇 초, 브라우저 봇 준비 필요)</td><td><button data-run="checkGate">실행</button></td></tr>
+    <tr><td><b>검사 5: 실제 서버로 브라우저 봇</b></td><td class="hint">브라우저 봇 1명 + 소켓 봇 1명이 유저 대전을 끝까지 둠 · 판 시작 알아채기 · 마우스 조작 비율 (<b>게임 서버 필요</b>, 5분 안팎 · 처음 한 번 검사용 계정 chkbot 2개를 만듦)</td><td><button data-run="checkReal">실행</button></td></tr>
     <tr><td><b>브라우저 봇 화면 확인</b></td><td class="hint">실제 게임 화면에 봇이 누를 버튼·함수가 다 있는지 (<b>게임 서버 필요</b>)</td><td><button data-run="browserCheck">실행</button></td></tr>
   </table></div>
 </section>
@@ -369,7 +370,7 @@ function botCard(r, P, compact) {
   if (running && online) acts.push(`<button class="sm" data-rem="${esc(a.username)}">빼기</button>`);
   return `<div class="bot${isSel ? ' sel' : ''}" data-card="${esc(a.username)}">
     <div class="top"><input type="checkbox" data-u="${esc(a.username)}"${isSel ? ' checked' : ''}><span class="nm" title="${esc(a.nickname)}">${esc(a.nickname)}</span>${pill}</div>
-    <div class="meta">${esc(a.username)}${a.kind === 'sample' ? ' · sample' : ''}${info ? ' · ' + (info.kind === 'browser' ? '브라우저' : '소켓') : ''}${info && info.heroPower ? ' · ' + esc(info.heroPower) : ''} · <select data-pu="${esc(a.username)}" title="${esc((pz || {}).desc || '')}">${opt}</select></div>
+    <div class="meta">${esc(a.username)}${a.kind === 'sample' ? ' · sample' : ''}${info ? ' · ' + (info.kind === 'browser' ? '브라우저' : '소켓') : ''}${info && info.heroPower ? ' · ' + esc(info.heroPower) : ''}${info && info.rank ? ' · ' + esc(info.rank) : ''} · <select data-pu="${esc(a.username)}" title="${esc((pz || {}).desc || '')}">${opt}</select></div>
     <div class="stats"><span><b>${a.games || '-'}</b>판</span><span><b>${wr}</b>승률</span><span><b>${a.gold ?? '-'}</b>골드</span><span><b>${a.cards ?? '-'}</b>카드</span></div>
     <div class="ord${olabel ? '' : ' auto'}">${esc(olabel || '🔄 자동 (성격대로)')}${info && info.last ? `<div class="hint" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(info.last)}</div>` : ''}</div>
     <div class="acts">${acts.join('')}<span class="hint" style="margin-left:auto;align-self:center">${a.at ? '마지막 ' + new Date(a.at).toLocaleDateString('ko-KR') : '아직 안 씀'}</span></div></div>`;
@@ -379,7 +380,7 @@ function renderBots() {
   const n = pickedList().length;
   $('bulk').hidden = !n; $('bulkN').textContent = `${n}명 선택`; $('bLive').hidden = !running;
   $('bInfo').textContent = `${S.accounts.length}명 · 실행 중 ${rows.filter(r => r.online).length}명`;
-  const key = JSON.stringify(rows.map(r => [r.a.username, r.a.persona, r.a.games, r.a.gold, r.a.cards, r.st, r.olabel, r.info && r.info.manual, r.info && r.info.last, r.st === 'resting' && Math.ceil((r.l.restUntil - Date.now()) / 5000)])) + [...picked].join() + [...vis].join() + running;
+  const key = JSON.stringify(rows.map(r => [r.a.username, r.a.persona, r.a.games, r.a.gold, r.a.cards, r.st, r.olabel, r.info && r.info.manual, r.info && r.info.last, r.info && r.info.rank, r.st === 'resting' && Math.ceil((r.l.restUntil - Date.now()) / 5000)])) + [...picked].join() + [...vis].join() + running;
   if (key === cardsKey || (document.activeElement && document.activeElement.closest && document.activeElement.closest('#botCards select'))) return;
   cardsKey = key;
   const list = rows.filter(r => vis.has(r.a.username));
@@ -484,12 +485,14 @@ const HELP = [
     { t: '승률표 · 돈 버는 전략 학습', d: '① 덱 강도 · 치트 수별 승률 → data\\odds_table.json (수십 분) ② Q러닝 → data\\econ_q.json · out\\econ_rl.html (몇 분). 학습 환경에는 일일 퀘스트 · 특성 도감 · 가루가 들어 있고, 지금 표보다 나을 때만 바꿉니다 (--force 면 무조건, --fresh 면 처음부터).', c: ['node sim\\odds_table.js --games=60', 'node sim\\econ_rl.js --episodes=200000'], w: ['시뮬레이션 → 돈 버는 전략', 'sim'] },
     { t: '실제 결과로 승률표 보정', d: '봇이 둔 판마다 data\\game_log.jsonl 에 적히고, 이것으로 칸(중급2 치트 n개 · 상급 치트 n개 · 유저 대전)마다 승률표가 실제보다 얼마나 높거나 낮은지 계산해 data\\calibration.json 에 둡니다. 시연 중에는 100판마다 알아서. AI 대전 · 배팅은 봇 쪽 엔진으로 두는 판이라 주로 승률표의 잡음을 고치고, 유저 대전은 서버가 판정한 진짜 결과입니다.', c: ['node sim\\calibrate.js'], w: ['시뮬레이션 → 실제 결과로 승률표 보정', 'sim'] },
     { t: '검사 전부', d: '검사 1 · 2 · 3을 이어서 (몇 분). 검사 4는 따로.', c: ['check.bat', 'npm run check'], w: ['검사', 'test'] },
-    { t: '검사 하나씩', d: '1 시뮬레이션 기반 · 2 판단 로직 · 3 가짜 서버로 봇 · 4 브라우저 봇 입력 차단', c: ['node tests\\check_stage1.js 120', 'node tests\\check_stage2.js', 'node tests\\check_bots.js 4 3', 'node tests\\check_gate.js'], w: ['검사', 'test'] },
+    { t: '검사 하나씩', d: '1 시뮬레이션 기반 · 2 판단 로직 · 3 가짜 서버로 봇 · 4 브라우저 봇 입력 차단 · 5 실제 서버로 브라우저 봇 유저 대전 (게임 서버 필요, 처음 한 번 검사용 계정 chkbot 2개를 만듦)', c: ['node tests\\check_stage1.js 120', 'node tests\\check_stage2.js', 'node tests\\check_bots.js 4 3', 'node tests\\check_gate.js', 'node tests\\check_real.js --server=http://localhost:3000'], w: ['검사', 'test'] },
   ] },
   { id: 'orders', icon: '📣', title: '지시와 성격', sub: '봇마다 할 일 정하기', items: [
     { t: '성격', d: '🃏 수집가: 골드가 생기면 바로 팩 · 💰 짠돌이: 예비금 400을 남기고 배팅 안 함 · 🎲 도박꾼: 배팅 위주, 기대값이 낮아도 검 · ⚔️ 승부사: 유저 대전 위주, 덱을 자주 다시 짬 · 🧭 탐험가: 새 카드를 많이 시도 · 🧠 학습형: 강화학습으로 배운 돈 버는 전략. 봇마다 저장되고, 실행 중이어도 다음 행동부터 바뀝니다.', w: ['봇 → 카드의 성격 칸 · 여러 봇은 고른 뒤 「성격 바꾸기」', 'bots'] },
-    { t: '지시', d: '성격은 그대로 두고 할 일을 정합니다: 자동 · 유저 대전하기 · AI 대전하기 · 배팅하기(중급2/상급, 배당 직접 지정 가능) · 최적으로 돈 모으기(학습형 전략) · 팩 N개 사기 · 덱 다시 짜기 · 쉬기.', w: ['봇 → 카드의 「📣 지시」 · 여러 봇은 고른 뒤 위의 「지시…」', 'bots'] },
+    { t: '지시', d: '성격은 그대로 두고 할 일을 정합니다: 자동 · 유저 대전하기(일반전) · 랭크전하기 · AI 대전하기 · 배팅하기(중급2/상급, 배당 직접 지정 가능) · 최적으로 돈 모으기(학습형 전략) · 팩 N개 사기 · 덱 다시 짜기 · 쉬기.', w: ['봇 → 카드의 「📣 지시」 · 여러 봇은 고른 뒤 위의 「지시…」', 'bots'] },
     { t: '한 번만 / 계속', d: '한 번만 = 한 판(또는 그 일)을 하고 자동으로 돌아감 (예: 팩 3개 사고 원래대로). 계속 = 다른 지시를 받을 때까지 (예: 유저 대전만 계속). 지시는 bots\\orders.json 에 저장되어 시연 중이 아니어도 적용되고, 봇을 다시 켜도 이어집니다. 대시보드 사건 기록에 「📣 지시」가 남습니다.' },
+    { t: '일반전 / 랭크전', d: '봇은 기본(자동)으로 일반전만 합니다 (실제 유저 순위를 건드리지 않게). 「🏆 랭크전하기」 지시를 준 봇만 랭크전 대기열에 들어가고, 봇 카드 · 대시보드에 등급(예: 🥈 실버 2 · ★1)이 보입니다. 랭크전 대기열에 실제 유저가 있으면 그 유저와도 매칭됩니다.', w: ['봇 → 📣 지시 → 랭크전하기', 'bots'] },
+    { t: '순위표', d: '게임 서버의 공개 순위 페이지(로그인 없이)에 랭크전 등급 · 일반전 승수 · 일반전 승률 탭이 있습니다. 승률 순은 20판 이상만, 판 수를 반영한 승률로 줄 세웁니다. 봇 계정은 🤖 로 표시되고 「봇 빼고 보기」로 뺄 수 있습니다 (게임 서버 v178 이상).', c: ['http://localhost:3000/ranking'] },
     { t: '배팅 지시의 금액', d: '켈리 기준으로 봇이 계산합니다. 기대값이 음수면 골드의 5%만 걸고, 그때 골드가 50 미만이면 AI 대전으로 먼저 법니다.' },
     { t: '🖐 내가 조작', d: '브라우저 봇 창은 평소에 진짜 마우스 · 키보드 입력을 무시합니다 (창 위에 "🤖 봇이 조작 중" 표시). 직접 만지고 싶으면 그 봇의 「🖐 내가 조작」 → 차단이 풀리고 봇이 멈춥니다 (판 도중이어도). 다시 누르면 봇에게 돌려줍니다.', w: ['봇 → 실행 중인 브라우저 봇 카드 · 대시보드 봇 표', 'bots'] },
   ] },
@@ -509,6 +512,7 @@ const HELP = [
     { t: '「409 충돌」이 보임', d: '오류가 아닙니다. 다른 곳에서 먼저 저장했다는 뜻이라 봇이 다시 불러와 이어서 합니다. 대시보드에 "409 충돌 막음"으로 따로 셉니다.' },
     { t: '봇이 오류로 멈춤 · 이상하게 둠', d: '대시보드 사건 기록과 아래 기록 파일을 보세요. 유저 대전 판단 오류는 out\\pvp_errors.log, 처음 2판의 턴별 기록은 out\\pvp_trace.log.', c: ['notepad out\\pvp_errors.log', 'notepad out\\pvp_trace.log'] },
     { t: '브라우저 봇이 버튼을 못 누름', d: '「브라우저 봇 화면 확인」으로 ✗ 를 찾고 bots\\browser_bot.js 맨 위 SEL 을 고칩니다. 못 누른 단계는 화면 안 함수를 직접 불러 넘어가고, 대시보드 "클릭/대체" 칸에 셉니다.', w: ['검사 → 브라우저 봇 화면 확인', 'test'] },
+    { t: '브라우저 봇이 엉뚱하게 누름 · 자꾸 직접 호출로 넘어감', d: '대시보드의 「클릭/대체」 칸에서 직접 호출 횟수를 봅니다. 원인을 보려면 아래처럼 켜고 실행하면, 클릭이 안 먹을 때마다 화면(out\\dbg_*.png)과 눌린 곳 기록(out\\dbg_actions.log)을 남깁니다 (봇마다 6번까지). 실제 서버로 한 판 확인은 검사 5.', c: ['set BOT_DEBUG=1', 'start_demo.bat http://localhost:3000 0 1'], w: ['검사 → 검사 5', 'test'] },
     { t: '브라우저 봇 창을 마우스로 못 만짐', d: '정상입니다 (입력 차단). 직접 만지려면 그 봇의 「🖐 내가 조작」.', w: ['봇 → 「🖐 내가 조작」', 'bots'] },
     { t: '크롬을 못 띄움', d: 'playwright 의 크로미움을 받거나 PC 크롬 위치를 알려 주세요.', c: ['npx playwright install chromium', 'set CHROME_PATH=C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'] },
     { t: '봇 기억을 처음부터', d: '누적 판 수 · 결정 기록 · 로그인 세션을 지웁니다. 서버의 골드 · 카드는 그대로 남습니다. 지시도 지우려면 두 번째 명령.', c: ['rmdir /s /q bots\\state', 'del bots\\orders.json'] },

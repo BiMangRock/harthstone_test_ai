@@ -58,6 +58,7 @@ class Api extends EventEmitter {
   progress() { return this.get('/api/progress'); }
   craft(name) { return this.post('/api/craft', { name }); }
   disenchantExtra() { return this.post('/api/disenchant-extra'); }
+  ranking() { return this.get('/api/pvp/ranking'); }                       // { me: 내 랭크전 등급 }
   reportGame(stats, beaten = []) { return this.post('/api/quests/report', { stats, rev: this.rev, beaten }); }
   // ---- 유저 대전 ----
   pvpStatus() { return this.get('/api/pvp/status'); }

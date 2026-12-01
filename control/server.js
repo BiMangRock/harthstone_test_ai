@@ -35,6 +35,7 @@ const JOBS = {
   check2:      () => ({ title: '검사 2: 판단 로직', args: ['tests/check_stage2.js'] }),
   checkBots:   () => ({ title: '검사 3: 가짜 서버로 봇·시나리오', args: ['tests/check_bots.js', '4', '3'] }),
   checkGate:   () => ({ title: '검사 4: 브라우저 봇 입력 차단', args: ['tests/check_gate.js'] }),
+  checkReal:   (p, c) => ({ title: '검사 5: 실제 서버로 브라우저 봇 유저 대전', args: ['tests/check_real.js', `--server=${url(c.server)}`, `--mode=${p.mode === 'rank' ? 'rank' : 'normal'}`] }),
   economy:     (p) => ({ title: `경제 시뮬레이션 (봇 ${int(p.bots, 2, 8, 5)}명 × ${int(p.games, 5, 300, 60)}판${p.fast ? ', 가볍게' : ''})`,
                  args: ['sim/economy_sim.js', `--bots=${int(p.bots, 2, 8, 5)}`, `--games=${int(p.games, 5, 300, 60)}`, `--bench=${p.fast ? 60 : 120}`, `--benchEvery=${int(p.every, 3, 50, 15)}`, ...(p.fast ? ['--fast'] : [])] }),
   deckOpt:     (p) => ({ title: `덱 최적화 (추천 덱, ${int(p.rounds, 1, 20, 6)}라운드)`, args: ['sim/deck_opt.js', 'default', `--rounds=${int(p.rounds, 1, 20, 6)}`, '--out=decks/opt_ui.json'] }),
@@ -96,7 +97,7 @@ async function state(withLogs) {
   const [up, demo] = await Promise.all([health(cfg.server), demoState()]);
   let personas = {}, orderTypes = {}, tiers = {}; try { const B = brain(), R = require(path.join(ROOT, 'sim', 'rules.js')); personas = Object.fromEntries(Object.entries(B.PERSONAS).map(([k, v]) => [k, { label: v.label, icon: v.icon, desc: v.desc }])); orderTypes = B.ORDERS; tiers = { mid: R.ECON.BET_TIERS, hard: R.HARD_BET_TIERS }; } catch (_) {}
   return { cfg, serverUp: up, personas, orderTypes, tiers, demo: demo && { auto: demo.auto, accounts: demo.accounts, botStates: Object.fromEntries((demo.bots || []).map(b => [b.name, b.state])),
-    botInfo: Object.fromEntries((demo.bots || []).map(b => [b.username || b.name, { name: b.name, state: b.state, kind: b.kind, manual: !!b.manual, order: b.order || '', last: b.last || '', heroPower: b.heroPower || '' }])), online: demo.online, inMatch: demo.inMatch, bots: demo.bots.length, rps: demo.rps, p95: demo.p95, errRate: demo.errRate, packs: demo.econ.packs, games: demo.games, freeAccounts: demo.freeAccounts, scenarios: demo.scenarios.slice(0, 6) },
+    botInfo: Object.fromEntries((demo.bots || []).map(b => [b.username || b.name, { name: b.name, state: b.state, kind: b.kind, manual: !!b.manual, order: b.order || '', last: b.last || '', heroPower: b.heroPower || '', rank: b.rank || '' }])), online: demo.online, inMatch: demo.inMatch, bots: demo.bots.length, rps: demo.rps, p95: demo.p95, errRate: demo.errRate, packs: demo.econ.packs, games: demo.games, freeAccounts: demo.freeAccounts, scenarios: demo.scenarios.slice(0, 6) },
     ready: ready(), accounts: accounts(), reports: reports(), demoPort: DEMO_PORT,
     jobs: [...jobs.values()].map(j => ({ id: j.id, title: j.title, state: j.state, started: j.started, ended: j.ended, long: j.long, last: j.lines[j.lines.length - 1] || '', lines: withLogs === j.id ? j.lines : undefined })) };
 }

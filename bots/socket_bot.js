@@ -41,7 +41,7 @@ class SocketBot {
     this.state = state;
     if (!this.metrics) return;
     const s = this.st || {};
-    this.metrics.bot(this.name, { kind: 'socket', username: this.account.username, heroPower: s.heroPower ? HP.info(s.heroPower) : '', order: B.orderLabel(this.order), fallbacks: this.fallbackActs || 0, persona: B.PERSONAS[this.persona] ? `${B.PERSONAS[this.persona].icon} ${B.PERSONAS[this.persona].label}` : this.persona, state, gold: s.gold, dust: s.dust,
+    this.metrics.bot(this.name, { kind: 'socket', rank: this.rankText || '', username: this.account.username, heroPower: s.heroPower ? HP.info(s.heroPower) : '', order: B.orderLabel(this.order), fallbacks: this.fallbackActs || 0, persona: B.PERSONAS[this.persona] ? `${B.PERSONAS[this.persona].icon} ${B.PERSONAS[this.persona].label}` : this.persona, state, gold: s.gold, dust: s.dust,
       games: s.games, wins: s.wins, packs: s.packs, cards: s.collection ? s.collection.size() : 0, ...extra });
   }
 
@@ -93,7 +93,7 @@ class SocketBot {
   async start() {
     this.running = true; this.status('login');
     try {
-      await this.login(); await this.load(); await this.connectWs();
+      await this.login(); await this.load(); await this.connectWs(); await this.loadRank();
       this.ev('login', `${this.resumed ? '저장된 세션으로 재접속' : '로그인'} · 골드 ${this.st.gold} · 카드 ${this.st.collection.size()}장${this.prevGames ? ` · 지난번까지 ${this.prevGames}판` : ''}`);
       const startGames = this.st.games;
       while (this.running && this.st.games - startGames < this.maxGames) {
@@ -113,6 +113,8 @@ class SocketBot {
   }
 
   // ---------- 두뇌가 고른 일 하나 ----------
+  // 랭크전 등급 (서버). 실패해도 넘어간다
+  async loadRank() { try { const r = await this.api.ranking(); if (r.ok && r.data.me) { this.rank = r.data.me; this.rankText = B.rankText(r.data.me); this.status(this.state); } } catch (_) {} }
   // 지시 바꾸기 (실행 중이면 다음 행동부터)
   setOrder(order) { this.order = order || null; if (this.st) this.st.order = this.order; this.status(this.state || 'idle'); }
   async step() {
@@ -124,7 +126,7 @@ class SocketBot {
       else if (a.type === 'optimize') await this.doOptimize(a.opt);
       else if (a.type === 'odds') { this.status('thinking'); this.st.odds = await this.planner.odds(this.st.deck, this.st.heroPower); this.st.oddsKey = D.deckKey(this.st.deck); }
       else if (a.type === 'rest') await this.doRest(a.ms);
-      else if (a.type === 'pvp') await this.doPvp();
+      else if (a.type === 'pvp') await this.doPvp(false, a.mode);
       else if (a.type === 'bet') await this.doLocal('bet', a);
       else await this.doLocal('ai', a);
     } catch (e) { this.ev('error', `${a.type}: ${e.message}`); await sleep(2000); await this.load().catch(() => {}); }
@@ -242,12 +244,14 @@ class SocketBot {
     try { fs.mkdirSync(path.dirname(ERR_LOG), { recursive: true }); fs.appendFileSync(path.join(path.dirname(ERR_LOG), 'pvp_trace.log'), `[${new Date().toISOString().slice(11, 23)}] ${this.name} ${line}\n`); } catch (_) {}
   }
   liveMatch() { return !!(this.last && this.last.matchId && !this.last.result && this.last.phase !== 'over'); }
-  async doPvp(resume = false) {
+  // mode: 'normal' | 'rank' (없으면 실행기 설정 --rank). 기본은 일반전 (실제 유저 순위를 건드리지 않게)
+  async doPvp(resume = false, mode) {
     if (!this.api.ws) await this.connectWs();
+    const md = mode === 'rank' || mode === 'normal' ? mode : this.pvpMode, label = md === 'rank' ? '랭크전' : '일반전';
     if (!resume) {
-      this.status('queue', { last: '상대 찾는 중' });
+      this.status('queue', { last: `${label} 상대 찾는 중` });
       this.last = null;
-      const q = await this.api.queue(this.pvpMode, this.st.heroPower || undefined);   // 이 덱에 고른 영웅 능력 ('random' 이면 서버가 무작위)
+      const q = await this.api.queue(md, this.st.heroPower || undefined);   // 이 덱에 고른 영웅 능력 ('random' 이면 서버가 무작위)
       if (!q.ok) { this.ev('pvp', `대기열 거부: ${q.data.error || q.status}`); return this.doLocal('ai', {}); }
       const t0 = Date.now();
       while (this.running && !this.liveMatch()) {
@@ -261,8 +265,9 @@ class SocketBot {
     }
     if (!this.running) return;
     const matchId = this.last.matchId, stats = newStats(); stats.pvp = 1;
-    this.status('pvp', { last: `유저 대전 vs ${this.last.opp && this.last.opp.name}` });
-    this.ev('pvp', `매칭: vs ${this.last.opp && this.last.opp.name}`);
+    const ranked = !!this.last.ranked;
+    this.status('pvp', { last: `${ranked ? '랭크전' : '일반전'} vs ${this.last.opp && this.last.opp.name}` });
+    this.ev('pvp', `${ranked ? '랭크전' : '일반전'} 매칭: vs ${this.last.opp && this.last.opp.name}`);
     const pilot = getBot(this.pilotName).bot;
     this.tracedMatches = (this.tracedMatches || 0) + 1;
     this.trace(`=== 매칭 ${matchId} vs ${this.last.opp && this.last.opp.name} · 내 좌석 ${this.last.seat} · phase ${this.last.phase}`);
@@ -302,10 +307,11 @@ class SocketBot {
     stats.wins = won ? 1 : 0;
     await this.api.save();                                                            // 보상은 서버가 지갑에 넣었다 → 새 rev 받기
     const rep = await this.api.reportGame(stats, []); if (rep && rep.ok) B.takeProgress(this.st, rep.data);
-    GameLog.record({ u: this.account.username, kind: 'pvp', ai: 'mid', n: 0, s: B.deckStrength(this.st), hp: this.st.heroPower || null, r: won ? 1 : result.draw ? 0.5 : 0 });
+    GameLog.record({ u: this.account.username, kind: 'pvp', ai: 'mid', n: 0, s: B.deckStrength(this.st), hp: this.st.heroPower || null, r: won ? 1 : result.draw ? 0.5 : 0, rank: ranked ? 1 : 0 });
     B.afterGame(this.st, 'pvp', won ? 1 : result.draw ? 0.5 : 0, 0); this.st.gold = this.api.wallet.gold;
     if (this.metrics) { this.metrics.game('pvp', won); this.metrics.econ.goldWon += result.reward || 0; }
-    this.ev('pvp', `유저 대전 ${won ? '승' : '패'} (${result.reason || '끝'})${result.reward ? ` +${result.reward}G` : ''}`);
+    if (ranked) await this.loadRank();
+    this.ev('pvp', `${ranked ? '랭크전' : '일반전'} ${won ? '승' : '패'} (${result.reason || '끝'})${result.reward ? ` +${result.reward}G` : ''}${ranked && this.rankText ? ' · ' + this.rankText : ''}`);
     this.last = null;
   }
 }
