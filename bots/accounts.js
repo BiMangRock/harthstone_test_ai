@@ -13,6 +13,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { Api } = require('./api.js');
+const { makeNick } = require('./names.js');
 
 const FILE = process.env.BOT_ACCOUNTS || path.join(__dirname, 'accounts.json');
 const load = () => (fs.existsSync(FILE) ? JSON.parse(fs.readFileSync(FILE, 'utf8')) : []);
@@ -24,14 +25,14 @@ async function create(base, n, prefix = 'aibot', log = console.log) {
   while (made < n) {
     const username = `${prefix}${String(i).padStart(2, '0')}`; i++;
     if (taken.has(username)) continue;
-    const nickname = `봇${username.slice(prefix.length)}_${crypto.randomBytes(2).toString('hex')}`.slice(0, 12);
+    const nickname = makeNick(Math.random, new Set(load().map(a => (a.nickname || '').toLowerCase())));
     const password = crypto.randomBytes(9).toString('base64url');
     const api = new Api(base);
     const r = await api.signup(username, nickname, password);
     if (r.status === 201) { list.push({ username, nickname, password, kind: 'fresh', created: new Date().toISOString() }); save(list); made++; log(`  + ${username} (${nickname})`); continue; }
-    if (r.status === 409) { log(`  · ${username} 이미 있음 (다른 이름으로)`); continue; }
+    if (r.status === 409) { log(`  · ${username} 또는 ${nickname} 이(가) 이미 있음 → 다른 이름으로`); continue; }
     if (r.status === 429) { log(`  ✋ 서버 가입 제한(IP당 1시간 10번)에 걸림. ${made}개 만듦. 1시간 뒤 다시 하거나 samples 를 쓰세요.`); break; }
-    log(`  ✗ ${username}: ${r.status} ${r.data.error || ''}`); break;
+    log(`  ✗ ${username}: ${r.status || ''} ${r.data.error || ''}`); if (!made) process.exitCode = 1; break;
   }
   return made;
 }
@@ -45,6 +46,9 @@ async function check(base, log = console.log) {
   for (const a of list) { const api = new Api(base); const r = await api.login(a.username, a.password); log(`  ${r.ok ? '✓' : '✗'} ${a.username} ${r.ok ? '' : r.status + ' ' + (r.data.error || '')}`); if (r.ok) ok++; }
   return ok;
 }
+// 목록에서 빼기 (서버 계정은 그대로 남는다. 다시 쓰려면 accounts.json 에 다시 넣어야 함)
+function remove(usernames) { const set = new Set(usernames); const l = load(), keep = l.filter(a => !set.has(a.username)); save(keep); return l.length - keep.length; }
+function setPersona(username, persona) { const l = load(); const a = l.find(x => x.username === username); if (a) { a.persona = persona; save(l); } }
 // 실행기가 쓸 계정 고르기: kind 우선순위대로 n 개
 function pick(n, prefer = ['fresh', 'sample']) {
   const list = load(); const out = [];
@@ -52,7 +56,7 @@ function pick(n, prefer = ['fresh', 'sample']) {
   return out;
 }
 
-module.exports = { load, save, create, addSamples, check, pick, FILE };
+module.exports = { load, save, create, addSamples, check, pick, setPersona, remove, FILE };
 
 if (require.main === module) {
   const argv = process.argv.slice(2), pos = argv.filter(a => !a.startsWith('--'));
@@ -60,9 +64,11 @@ if (require.main === module) {
   const base = o.server || process.env.GAME_SERVER || 'http://localhost:3000';
   (async () => {
     const cmd = pos[0];
-    if (cmd === 'create') { const n = await create(base, +(pos[1] || 4), o.prefix || 'aibot'); console.log(`새 계정 ${n}개 → ${FILE}`); }
+    if (cmd === 'create') { const n = await create(base, +(pos[1] || 4), o.prefix || 'aibot'); console.log(`새 계정 ${n}개 → ${FILE}`); if (!n) process.exitCode = 1; }
+    else if (cmd === 'remove') { console.log(`목록에서 ${remove(pos.slice(1))}개 뺌 (서버 계정은 그대로)`); }
     else if (cmd === 'samples') { console.log(`sample 계정 ${addSamples(+(pos[1] || 20), o.password)}개 등록 (서버에서 seed-samples.js 를 먼저 실행해야 로그인됩니다)`); }
-    else if (cmd === 'check') { console.log(`로그인 성공 ${await check(base)}개`); }
-    else { const l = load(); console.log(`${l.length}개 (${FILE})`); l.forEach(a => console.log(`  ${a.kind.padEnd(6)} ${a.username} ${a.nickname || ''}`)); }
+    else if (cmd === 'check') { const n = await check(base); console.log(`로그인 성공 ${n}개`); if (!n) process.exitCode = 1; }
+    else { const l = load(); console.log(`${l.length}개 (${FILE})`); const { loadBotState } = require('./socket_bot.js');
+      l.forEach(a => { const s = loadBotState(a.username) || {}; const t = s.stats || {}; console.log(`  ${a.kind.padEnd(6)} ${a.username} ${a.nickname || ''} ${a.persona || ''}${t.games ? ` · ${t.games}판 ${t.wins}승 · 골드 ${t.gold} · 카드 ${t.cards}` : ''}`); }); }
   })().catch(e => { console.error('오류:', e.message); process.exit(1); });
 }

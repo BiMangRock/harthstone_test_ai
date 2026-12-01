@@ -49,3 +49,19 @@ async function playLocal({ pilot = 'rl_dqn_best', ai = 'rule2', deck, mods = {},
 }
 
 module.exports = { playLocal, chooseMulligan, think, newStats, countAction, countEvents, SPEEDS, sleep };
+
+// ---------------------------------------------------------------- 안전한 판단
+// 학습 봇이 서버의 화면(view)을 읽다가 오류를 내면(서버 엔진이 더 새것이라 모르는 카드·효과가 있을 때 등)
+// 턴을 넘기지 않고: 규칙 봇(rule2) → 낼 수 있는 행동 중 하나 → 그래도 없으면 턴 종료.
+// onErr(단계, 오류) 로 알린다 (대시보드 · out\pvp_errors.log).
+function safeDecide(pilot, view, onErr) {
+  const legal = view.legal || [];
+  const ok = a => a && typeof a.type === 'string' && (a.type === 'END_TURN' || legal.some(l => l.type === a.type && l.cardId === a.cardId && l.attackerId === a.attackerId && l.index === a.index && JSON.stringify(l.target || null) === JSON.stringify(a.target || null)));
+  try { const a = pilot.decide(view); if (ok(a)) return { a, by: 'pilot' }; if (onErr) onErr('pilot', new Error('합법 목록에 없는 행동: ' + JSON.stringify(a))); }
+  catch (e) { if (onErr) onErr('pilot', e); }
+  try { const a = getBot('rule2').bot.decide(view); if (ok(a)) return { a, by: 'rule2' }; }
+  catch (e) { if (onErr) onErr('rule2', e); }
+  const pick = legal.find(l => l.type === 'CHOOSE' || l.type === 'TARGET') || legal.find(l => l.type === 'PLAY_CARD') || legal.find(l => l.type === 'ATTACK' || l.type === 'HERO_ATTACK');
+  return { a: pick || { type: 'END_TURN' }, by: pick ? 'first-legal' : 'end' };
+}
+module.exports.safeDecide = safeDecide;

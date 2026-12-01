@@ -97,11 +97,11 @@ async function run(o) {
     for (const p of plans.filter(p => p.plan.type !== 'pvp')) {
       const b = p.b, pl = p.plan, s = gameSeed(seed, step * 1000 + 500 + b.id);
       if (pl.type === 'bet') {
-        const n = R.cheatCount(pl.tier), opp = n ? `${AI}+c${n}` : AI;
+        const hard = pl.ai === 'hard', n = hard ? R.hardCheatCount(pl.tier) : R.cheatCount(pl.tier), base = hard ? PILOT : AI, opp = n ? `${base}+c${n}` : base;
         b.st.gold -= pl.bet;
         jobs.push(pool.duel(PILOT, opp, 1, { deckA: b.st.deck, seed: s }).then(r => {
           const res = r.win ? 1 : r.lose ? 0 : 0.5, pay = R.betPayout(pl.bet, pl.tier, res);
-          settle(b, 'bet', res, pay, `배팅 ${pl.bet}골드 ${pl.tier}% → ${res === 1 ? '승' : res === 0 ? '패' : '무'} (${pl.reason})`, ev);
+          settle(b, 'bet', res, pay, `${hard ? '상급' : '중급2'} 배팅 ${pl.bet}골드 ${pl.tier}% → ${res === 1 ? '승' : res === 0 ? '패' : '무'} (${pl.reason})`, ev);
         }));
       } else {
         jobs.push(pool.duel(PILOT, AI, 1, { deckA: b.st.deck, seed: s }).then(r => {

@@ -9,7 +9,7 @@ const B = require('../sim/brain.js');
 const R = require('../sim/rules.js');
 const D = require('../sim/deck_rules.js');
 const { getBot } = require('../sim/env.js');
-const { think, chooseMulligan, sleep } = require('./local_game.js');
+const { think, chooseMulligan, sleep, safeDecide } = require('./local_game.js');
 
 const SEL = {   // 게임 화면(index.html · ui.js) 기준. 화면이 바뀌면 여기만 고친다
   endTurn: '#endTurnBtn', hand: '#hand .card:not(.draw-ghost)', myZone: '#playerZone', oppZone: '#aiZone', myHero: '#playerHero', oppHero: '#aiHero',
@@ -36,12 +36,13 @@ class BrowserBot {
     this.base = base.replace(/\/$/, ''); this.account = account; this.name = account.nickname || account.username; this.persona = persona;
     this.metrics = metrics; this.planner = planner; this.browser = browser; this.headed = headed; this.speed = speed; this.pilotName = pilot;
     this.thumbs = thumbs; this.maxGames = maxGames; this.queueTimeoutMs = queueTimeoutMs;
+    this.viewport = arguments[0].viewport || { width: 1280, height: 720 };   // 창 크기 (작은 화면 시험: --viewport=900x560)
     this.running = false; this.paused = false; this.fallbacks = 0; this.clicks = 0; this.st = B.newState({ rng: Math.random }); this.mouse = { x: 640, y: 360 };
   }
   ev(kind, text) { if (this.metrics) this.metrics.event(this.name, kind, text); B.note(this.st, kind, text); }
   status(state, extra = {}) {
     if (!this.metrics) return; const s = this.st;
-    this.metrics.bot(this.name, { kind: 'browser', persona: (B.PERSONAS[this.persona] || {}).label || this.persona, state, gold: s.gold, dust: s.dust, games: s.games, wins: s.wins, packs: s.packs,
+    this.metrics.bot(this.name, { kind: 'browser', persona: B.PERSONAS[this.persona] ? `${B.PERSONAS[this.persona].icon} ${B.PERSONAS[this.persona].label}` : this.persona, state, gold: s.gold, dust: s.dust, games: s.games, wins: s.wins, packs: s.packs,
       cards: s.collection ? s.collection.size() : 0, clicks: this.clicks, fallbacks: this.fallbacks, ...extra });
   }
   // ---------- 마우스 ----------
@@ -53,8 +54,21 @@ class BrowserBot {
       await p.mouse.move(bx, by); if (this.speed === 'human') await sleep(8 + Math.random() * 10); }
     this.mouse = { x, y };
   }
+  // 화면 밖(작은 창·긴 메뉴)이면 먼저 보이게 스크롤한다. 사람처럼 휠로 굴린 뒤, 그래도 안 보이면 scrollIntoView
+  async ensureVisible(loc) {
+    const vp = this.page.viewportSize() || { width: 1280, height: 720 };
+    let box = await loc.boundingBox().catch(() => null); if (!box) return null;
+    const inView = b => b.y >= 0 && b.y + Math.min(b.height, 40) <= vp.height && b.x >= 0 && b.x + Math.min(b.width, 40) <= vp.width;
+    for (let k = 0; k < 6 && !inView(box); k++) {                                     // 휠: 요소 쪽으로 몇 번 굴린다 (커서는 화면 가운데)
+      const dy = box.y < 0 ? Math.max(-500, box.y - 80) : Math.min(500, box.y + box.height - vp.height + 80);
+      await this.moveTo(vp.width / 2, vp.height / 2); await this.page.mouse.wheel(0, dy); await sleep(this.speed === 'human' ? 180 : 40);
+      box = await loc.boundingBox().catch(() => null); if (!box) return null;
+    }
+    if (!inView(box)) { await loc.scrollIntoViewIfNeeded({ timeout: 1500 }).catch(() => {}); await sleep(120); box = await loc.boundingBox().catch(() => null); }
+    return box;
+  }
   async clickEl(loc) {
-    const box = await loc.boundingBox().catch(() => null); if (!box) return false;
+    const box = await this.ensureVisible(loc); if (!box) return false;
     const x = box.x + box.width * (0.35 + Math.random() * 0.3), y = box.y + box.height * (0.35 + Math.random() * 0.3);
     await this.moveTo(x, y); if (this.speed === 'human') await sleep(60 + Math.random() * 140);
     await this.page.mouse.down(); await sleep(40 + Math.random() * 60); await this.page.mouse.up(); this.clicks++;
@@ -92,7 +106,7 @@ class BrowserBot {
   async start() {
     this.running = true; this.status('login');
     try {
-      const ctx = this.ctx = await this.browser.newContext({ viewport: { width: 1280, height: 720 }, locale: 'ko-KR' });
+      const ctx = this.ctx = await this.browser.newContext({ viewport: this.viewport, locale: 'ko-KR' });
       await ctx.addInitScript(CURSOR_JS(this.name));
       this.page = await ctx.newPage();
       this.page.on('dialog', d => d.dismiss().catch(() => {}));
@@ -105,7 +119,7 @@ class BrowserBot {
       }
       this.status('stopped');
     } catch (e) { this.status('error', { error: e.message }); this.ev('error', e.message); }
-    finally { clearInterval(this.thumbTimer); }
+    finally { this.running = false; clearInterval(this.thumbTimer); }
   }
   async stop() { this.running = false; clearInterval(this.thumbTimer); try { await this.ctx.close(); } catch (_) {} }
   async login() {
@@ -177,11 +191,12 @@ class BrowserBot {
   // ---------- AI 대전 · 배팅 ----------
   async doAi(bet) {
     const kind = bet ? 'bet' : 'ai';
-    this.status(kind, { last: bet ? `배팅 ${bet.bet}G ${bet.tier}%` : 'AI 대전 (중급2)' });
+    this.status(kind, { last: bet ? `${bet.ai === 'hard' ? '상급' : '중급2'} 배팅 ${bet.bet}G ${bet.tier}%` : 'AI 대전 (중급2)' });
     await this.toMenu();
     if (!(await this.clickText('AI 대전'))) await this.fallback('AI 대전 화면', `showScreen('difficulty')`);
     await sleep(500);
-    if (!(await this.click(this.page.locator('#difficultyList button', { hasText: '중급2' }).first()))) await this.fallback('중급2', `openPlayMode('normal2')`);
+    const hard = bet && bet.ai === 'hard', lvl = hard ? '상급' : '중급2', key = hard ? 'hard' : 'normal2';
+    if (!(await this.click(this.page.locator('#difficultyList button', { hasText: lvl }).first()))) await this.fallback(lvl, `openPlayMode('${key}')`);
     await sleep(500);
     if (!bet) { if (!(await this.click(SEL.btnNormal))) await this.fallback('일반 모드', `startGame(curKey, { mode: 'normal' })`); }
     else {
@@ -237,8 +252,9 @@ class BrowserBot {
       if (b.over || b.overlay) { await sleep(1500); return this.resultOf(); }
       if (b.turn !== b.my || b.busy || b.anim || !(b.view.legal || []).length) { await sleep(250); continue; }
       await sleep(think(this.speed, b.view));
-      let a; try { a = pilot.decide(b.view); } catch (_) { a = { type: 'END_TURN' }; }
+      const { a, by } = safeDecide(pilot, b.view, (who, e) => { const k = who + e.message; this.errSeen = this.errSeen || new Set(); if (!this.errSeen.has(k)) { this.errSeen.add(k); this.ev('error', `${who === 'pilot' ? '학습 봇 판단 오류 → 규칙 봇이 대신' : '규칙 봇 오류'}: ${e.message}`); } });
       const ok = await this.doAction(a, b);
+      try { require('node:fs').mkdirSync(require('node:path').join(__dirname, '..', 'out'), { recursive: true }); require('node:fs').appendFileSync(require('node:path').join(__dirname, '..', 'out', 'pvp_trace.log'), `[${new Date().toISOString().slice(11, 23)}] ${this.name}(브라우저) ${b.mode} 턴 ${b.turn}/내 ${b.my} busy ${b.busy} 행동수 ${(b.view.legal || []).length} → ${JSON.stringify(a)} (${by}) 클릭 ${ok ? '성공' : '실패→직접 호출'}\n`); } catch (_) {}
       if (!ok) { stuck++; await this.fallback(`행동 ${a.type}`, `(() => { ui.selected = null; ui.place = null; ui.pending = null; ui.busy = false; return playerAction(${JSON.stringify(a)}); })()`); }
       else stuck = 0;
       await this.waitChange(b, 4000);
@@ -286,7 +302,7 @@ class BrowserBot {
       const i = v.me.hand.findIndex(c => c.id === a.cardId), card = v.me.hand[i]; if (i < 0) return false;
       if (!(await go(p.locator(SEL.hand).nth(i)))) return false; await sleep(300);
       if (card.type !== 'spell' && v.me.board.length) {                                // 하수인: 놓을 자리 (오른쪽 끝)
-        const z = await p.locator(SEL.myZone).boundingBox(); if (z) { await this.moveTo(z.x + z.width - 20, z.y + z.height / 2); await p.mouse.down(); await p.mouse.up(); this.clicks++; await sleep(300); }
+        const z = await this.ensureVisible(p.locator(SEL.myZone).first()); if (z) { await this.moveTo(z.x + z.width - 20, z.y + z.height / 2); await p.mouse.down(); await p.mouse.up(); this.clicks++; await sleep(300); }
       }
       if (a.target) { await sleep(200); await go(this.targetLoc(a.target, b)); }
       return this.waitChange(b, 2500);

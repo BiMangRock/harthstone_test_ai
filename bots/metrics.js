@@ -30,7 +30,7 @@ class Metrics {
     return {
       up: Math.round((now - this.t0) / 1000), totals: this.totals, wsOpen: this.wsOpen, wsMsgs: this.wsMsgs,
       rps: +(last.length / 10).toFixed(1), p50: +Metrics.pct(last.map(r => r.ms), 0.5).toFixed(0), p95: +Metrics.pct(last.map(r => r.ms), 0.95).toFixed(0), errRate: last.length ? +(last.filter(r => r.bad).length / last.length).toFixed(3) : 0,
-      online: bots.filter(b => b.state && b.state !== 'stopped' && b.state !== 'error').length, inMatch: bots.filter(b => b.state === 'pvp' || b.state === 'ai' || b.state === 'bet').length,
+      online: bots.filter(b => b.state && !['stopped', 'error', 'resting'].includes(b.state)).length, inMatch: bots.filter(b => b.state === 'pvp' || b.state === 'ai' || b.state === 'bet').length,
       games: this.games, econ: this.econ, endpoints: endpoints.slice(0, 20), bots, feed: this.feed.slice(-80), scenarios: this.scenarios, thumbs: [...this.thumbs.keys()],
     };
   }

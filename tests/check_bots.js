@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const fs = require('node:fs');
 process.env.BOT_ACCOUNTS = path.join(os.tmpdir(), `card_bots_accounts_${process.pid}.json`);
+process.env.BOT_STATE_DIR = path.join(os.tmpdir(), `card_bots_state_${process.pid}`);   // 실제 bots\state 를 건드리지 않게
 const { createMock } = require('./mock_server.js');
 const Accounts = require('../bots/accounts.js');
 const { startRunner } = require('../demo/runner.js');
@@ -24,7 +25,7 @@ const nBots = +(process.argv[2] || 4), games = +(process.argv[3] || 3);
 
   console.log(`2) 소켓 봇 ${nBots}명 × ${games}판 (빠른 속도)`);
   const t0 = Date.now();
-  const run = await startRunner({ server: base, socket: nBots, speed: 'fast', budget: 'light', quiet: true, port: 0, games, queueTimeout: 15, stagger: 150, personas: 'grinder,gambler,collector,saver', workers: 2 });
+  const run = await startRunner({ server: base, socket: nBots, speed: 'fast', budget: 'light', quiet: true, port: 0, games, queueTimeout: 15, stagger: 150, personas: 'learner,gambler,collector,saver', workers: 2 });
   const bots = [...run.bots.values()].map(b => b.bot);
   while (bots.some(b => b.running && b.st && b.st.games < games) && Date.now() - t0 < 8 * 60 * 1000) await sleep(1000);
   const s = run.metrics.snapshot();
@@ -46,7 +47,7 @@ const nBots = +(process.argv[2] || 4), games = +(process.argv[3] || 3);
     const r = await run.scenario(sc.id);
     ok(r.pass && !r.skip, `${r.title}: ${r.lines.join(' / ')}`);
   }
-  await run.close(); mock.close(); fs.rmSync(process.env.BOT_ACCOUNTS, { force: true });
+  await run.close(); mock.close(); fs.rmSync(process.env.BOT_ACCOUNTS, { force: true }); fs.rmSync(process.env.BOT_STATE_DIR, { recursive: true, force: true });
   console.log(fail ? `\n실패 ${fail}개` : '\n모두 통과');
   process.exit(fail ? 1 : 0);
 })().catch(e => { console.error('오류:', e.stack || e.message); process.exit(1); });

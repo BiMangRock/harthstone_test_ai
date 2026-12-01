@@ -18,7 +18,8 @@ const rlBots = register(E, MODELS_DIR);
 
 // '이름' 또는 '이름+c3' → { name, bot, cheats }. 없는 봇이면 바로 오류.
 function getBot(spec) {
-  const { base, cheats } = parseOpp(spec);
+  const m = /^(.+)\+c(\d+)$/.exec(String(spec));                 // 치트 20개까지 (상급 배팅 2000%). core 의 parseOpp 는 9개에서 자른다
+  const { base, cheats } = m ? { base: m[1], cheats: Math.min(20, +m[2]) } : parseOpp(spec);
   const bot = E.BotPlayers[base];
   if (!bot) throw new Error(`봇이 없습니다: ${base}  (있는 봇: ${Object.keys(E.BotPlayers).join(', ')})`);
   return { name: spec, base, bot, cheats };

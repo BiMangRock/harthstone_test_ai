@@ -1,4 +1,6 @@
 'use strict';
+// localhost → 127.0.0.1 (게임 서버는 기본으로 IPv4 127.0.0.1 에서만 열리는데, Node 는 localhost 를 IPv6 ::1 로 먼저 찾기도 한다)
+const normBase = b => String(b).trim().replace(/\/$/, '').replace(/^(https?:\/\/)localhost(?=[:/]|$)/i, '$1127.0.0.1');
 // 게임 서버 API 클라이언트 (card_duel_server2 기준). 봇 한 명 = 클라이언트 한 개 (쿠키 세션 따로).
 //  - 상태를 바꾸는 요청은 JSON + 같은 Origin 이어야 한다 (서버 auth.js 의 CSRF 검사).
 //  - 지갑(rev): 골드를 바꾸는 요청(팩·지갑 저장·퀘스트 보고)은 최신 rev 를 같이 보낸다. 409 면 다른 곳이 먼저 바꾼 것.
@@ -10,7 +12,7 @@ const { EventEmitter } = require('node:events');
 class Api extends EventEmitter {
   constructor(base, { metrics, name } = {}) {
     super();
-    this.base = base.replace(/\/$/, ''); this.host = new URL(this.base).host; this.origin = new URL(this.base).origin;
+    this.base = normBase(base); this.host = new URL(this.base).host; this.origin = new URL(this.base).origin;
     this.cookie = ''; this.metrics = metrics; this.name = name || '';
     this.rev = null; this.wallet = null;
   }
@@ -25,7 +27,7 @@ class Api extends EventEmitter {
       status = res.status;
       const sc = res.headers.get('set-cookie'); if (sc) { const m = /(^|,\s*)([^=;,\s]+=[^;]*)/.exec(sc); if (m) this.cookie = m[2]; }
       data = await res.json().catch(() => ({}));
-    } catch (e) { data = { error: '연결 실패: ' + e.message }; }
+    } catch (e) { data = { error: `게임 서버에 연결할 수 없음 (${this.base}) — 서버가 켜져 있는지 확인: ${(e.cause && e.cause.code) || e.message}` }; }
     const ms = performance.now() - t0;
     const key = method + ' ' + url.replace(/\/\d+(?=\/|$)/g, '/:n').replace(/\?.*$/, '');
     if (this.metrics) this.metrics.request(key, status, ms, this.name);
@@ -81,4 +83,4 @@ class Api extends EventEmitter {
   closeWs() { if (this.ws) { try { this.ws.close(); } catch (_) {} this.ws = null; } }
 }
 
-module.exports = { Api };
+module.exports = { Api, normBase };

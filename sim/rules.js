@@ -25,6 +25,9 @@ const ECON = (econJs && econJs.ECON) || {
   START_GOLD: 100, EASY_WIN: 10, POOL_START: 100, POOL_MIN: 20, POOL_MAX: 300, POOL_UP: 1.05, POOL_DOWN: 0.95,
   BET_MAX_RATIO: 1.0, BET_TIERS: [150, 200, 300, 400, 500], BET_DEFAULT: 150, RESET_HOUR: 5,
 };
+// v177 상급(학습 AI): 배당 100%~2000%, 100%마다 치트 1개
+const HARD_BET_TIERS = ECON.HARD_BET_TIERS || Array.from({ length: 20 }, (_, i) => (i + 1) * 100);
+const hardCheatCount = tier => Math.round(tier / 100);
 const PVP = (pvpJs && pvpJs.PVP) || { WIN_GOLD: 50, TURN_MS: 60000, MULLIGAN_MS: 30000 };
 const RARITIES = ['일반', '희귀', '특급', '전설'];
 const CH = require(path.join(CORE, 'game', 'engine', 'cheats.js'));
@@ -65,5 +68,12 @@ const clampPool = x => Math.min(ECON.POOL_MAX, Math.max(ECON.POOL_MIN, x));
 // 배팅 정산 (economy.js settle 과 같음). 반환: 받는 골드(건 금액 포함)
 function betPayout(bet, pct, result) { return result === 1 ? bet + Math.round(bet * pct / 100) : result === 0.5 ? bet : 0; }
 
-module.exports = { SHOP, PROGRESS, ECON, PVP, RARITIES, CHEAT_TIERS, cheatCount, rollCheats: CH.rollCheats, shopCardOk, craftable, POOLS, rollPack, clampPool, betPayout,
+// 배팅 치트 뽑기: ai 'mid' → 중급 배당표, 'hard' → 상급(치트 = 배당/100개). → { mods, list:[{id,name}] }
+function rollBetCheats(tier, ai = 'mid', rng = Math.random) {
+  if (ai !== 'hard') return CH.rollCheats(tier, rng);
+  const { rollCheatMods } = require(path.join(CORE, 'train', 'cheat_util.js'));
+  const r = rollCheatMods(hardCheatCount(tier), rng), byId = new Map(CH.CHEATS.map(c => [c.id, c]));
+  return { mods: r.mods, list: r.ids.map(id => ({ id, name: (byId.get(id) || {}).name || id })) };
+}
+module.exports = { rollBetCheats, HARD_BET_TIERS, hardCheatCount, SHOP, PROGRESS, ECON, PVP, RARITIES, CHEAT_TIERS, cheatCount, rollCheats: CH.rollCheats, shopCardOk, craftable, POOLS, rollPack, clampPool, betPayout,
   fromServer: { shop: !!shopJs, progress: !!progJs, economy: !!econJs, pvp: !!pvpJs } };

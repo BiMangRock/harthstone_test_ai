@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>카드 봇 제어판</title>
+<style>
+:root{--bg:#ffffff;--panel:#f5f5f7;--panel2:#ececef;--text:#1f1f1f;--muted:#6b6b6b;--line:#e1e1e5;--acc:#257de0;--good:#008a17;--bad:#d1242f;--warn:#a87600}
+@media (prefers-color-scheme:dark){:root{--bg:#191919;--panel:#222224;--panel2:#2b2b2e;--text:#efefef;--muted:#9c9c9c;--line:#34343a;--acc:#338ced;--good:#0aac23;--bad:#ff6b6b;--warn:#e0b020}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 system-ui,-apple-system,"Malgun Gothic",sans-serif}
+header{padding:14px 22px 10px;border-bottom:1px solid var(--line)}
+h1{font-size:19px;margin:0 0 8px}.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{font-size:12.5px;padding:2px 10px;border-radius:999px;border:1px solid var(--line);color:var(--muted)}
+.chip.ok{border-color:var(--good);color:var(--good)}.chip.no{border-color:var(--bad);color:var(--bad)}.chip.opt{border-color:var(--warn);color:var(--warn)}
+.wrap{display:grid;grid-template-columns:minmax(0,1fr) 420px;gap:16px;padding:16px 22px}
+@media (max-width:1100px){.wrap{grid-template-columns:1fr}}
+.card{background:var(--panel);border-radius:12px;padding:14px 16px;margin-bottom:14px}.card h2{font-size:15px;margin:0 0 10px}.card h3{font-size:13.5px;margin:14px 0 6px;color:var(--muted);font-weight:600}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:6px 0}
+label.f{display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--muted);flex:1 1 220px}
+input[type=text],input[type=number],select{font:inherit;font-size:13.5px;padding:7px 9px;border-radius:8px;border:1px solid var(--line);background:var(--bg);color:var(--text)}
+input[type=number]{width:80px}
+button{font:inherit;font-size:13.5px;padding:8px 14px;border-radius:9px;border:1px solid var(--line);background:var(--bg);color:var(--text);cursor:pointer;white-space:nowrap}
+button:hover:not(:disabled){border-color:var(--acc)}button:disabled{opacity:.45;cursor:not-allowed}
+button.pri{background:var(--acc);border-color:var(--acc);color:#fff;font-weight:600}button.big{font-size:15px;padding:12px 18px;font-weight:600}
+button.danger{border-color:var(--bad);color:var(--bad)}
+.tabs{display:flex;gap:4px;margin:0 0 12px;border-bottom:1px solid var(--line)}
+.tabs button{border:none;border-bottom:2px solid transparent;border-radius:0;background:none;padding:9px 14px;color:var(--muted);font-weight:600}
+.tabs button.on{color:var(--text);border-bottom-color:var(--acc)}
+.pane{display:none}.pane.on{display:block}
+.hint{font-size:12.5px;color:var(--muted);margin:4px 0 0}.warn{color:var(--warn)}.bad{color:var(--bad)}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:8px;margin:6px 0 12px}
+.tile{background:var(--bg);border-radius:10px;padding:8px 10px}.tile b{display:block;font-size:22px;font-variant-numeric:tabular-nums}.tile span{font-size:12px;color:var(--muted)}
+.grid3{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:8px}.grid3 button{white-space:normal}
+table{width:100%;border-collapse:collapse;font-size:12.5px}td,th{padding:4px 6px;border-bottom:1px solid var(--line);text-align:left}th{color:var(--muted);font-weight:500}
+.jobs .j{display:flex;align-items:center;gap:8px;padding:7px 8px;border-radius:8px;cursor:pointer}.jobs .j:hover,.jobs .j.sel{background:var(--panel2)}
+.dot{width:9px;height:9px;border-radius:50%;flex:0 0 auto;background:var(--muted)}.dot.running{background:var(--acc);animation:p 1s infinite}.dot.ok{background:var(--good)}.dot.fail{background:var(--bad)}.dot.stopped{background:var(--warn)}
+@keyframes p{50%{opacity:.35}}
+.j .t{flex:1;min-width:0}.j .t div{font-size:11.5px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+pre.log{background:#111214;color:#d6d6d6;border-radius:10px;padding:10px 12px;height:460px;overflow:auto;font:12px/1.45 ui-monospace,Consolas,"D2Coding",monospace;white-space:pre-wrap;word-break:break-all;margin:8px 0 0}
+iframe{width:100%;height:720px;border:1px solid var(--line);border-radius:10px;background:var(--bg)}
+.toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);background:var(--text);color:var(--bg);padding:9px 16px;border-radius:10px;font-size:13.5px;display:none;z-index:9;max-width:90vw}
+.sc{display:flex;justify-content:space-between;gap:8px;padding:5px 0;border-bottom:1px solid var(--line);font-size:13px}
+.pass{color:var(--good)}.fail{color:var(--bad)}.skip{color:var(--muted)}
+a{color:var(--acc)}
+.pchip{display:inline-flex;align-items:center;gap:4px;padding:1px 8px;border-radius:999px;background:var(--bg);border:1px solid var(--line);font-size:12.5px;white-space:nowrap}
+.on-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--muted);margin-right:5px}.on-dot.run{background:var(--good)}.on-dot.rest{background:var(--warn)}
+#botTable td,#botTable th{white-space:nowrap}#botTable tr.sel td{background:var(--panel2)}#botTable select{padding:3px 6px;font-size:12.5px}
+.selbar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:4px 0 8px}
+</style>
+</head>
+<body>
+<header>
+  <h1>카드 봇 제어판</h1>
+  <div class="chips" id="chips"></div>
+</header>
+<div class="wrap">
+<div>
+  <section class="card">
+    <h2>설정</h2>
+    <div class="row">
+      <label class="f">게임 서버 주소<input type="text" id="cServer" placeholder="http://localhost:3000"></label>
+      <label class="f">학습 폴더 (card_rl2)<input type="text" id="cAi" placeholder="C:\card_rl2"></label>
+      <label class="f">게임 서버 폴더 (card_duel_server2)<input type="text" id="cSrv" placeholder="C:\card_duel_server2"></label>
+      <label class="f" style="flex:0 1 160px">가져올 모델<input type="text" id="cModels" placeholder="dqn dqn_cheat"></label>
+      <button id="saveCfg" style="align-self:flex-end">저장</button>
+    </div>
+  </section>
+
+  <div class="tabs" id="tabs">
+    <button data-t="prep" class="on">① 준비</button><button data-t="demo">② 시연</button><button data-t="sim">③ 시뮬레이션</button><button data-t="test">④ 검사</button>
+  </div>
+
+  <section class="card" id="botsCard">
+    <h2>봇 목록 <span class="hint" id="botsInfo"></span></h2>
+    <div class="selbar">
+      <button id="selAll">전체 선택</button><button id="selNone">선택 해제</button>
+      <span class="hint" id="selInfo">선택 0명</span>
+      <select id="bulkPersona"><option value="">선택한 봇 성격 바꾸기…</option></select>
+      <button id="selForget" class="danger">선택한 봇 목록에서 빼기</button>
+    </div>
+    <div style="max-height:300px;overflow:auto"><table id="botTable"></table></div>
+    <p class="hint">체크한 봇만 시연·자동 운영에 씁니다 (아무것도 안 고르면 전부). 성격은 봇마다 저장되고, 실행 중인 봇도 다음 행동부터 바뀝니다. 「목록에서 빼기」는 서버 계정을 지우지 않습니다.</p>
+  </section>
+
+  <section class="pane on" id="p-prep">
+    <div class="card">
+      <h2>처음 한 번</h2>
+      <div class="grid3">
+        <button data-run="install">패키지 설치</button>
+        <button data-run="syncAi">학습 폴더에서 모델 가져오기</button>
+        <button data-run="syncServer">서버 경제 규칙 가져오기</button>
+        <button data-run="installPw">브라우저 봇 준비 (playwright)</button>
+      </div>
+      <p class="hint">모델·엔진은 이미 들어 있습니다. 학습을 더 했을 때만 「모델 가져오기」를 누르세요. 경제 규칙은 한 번 가져오는 것을 권장합니다.</p>
+    </div>
+    <div class="card">
+      <h2>봇 계정</h2>
+      <div class="row">
+        <input type="number" id="nAcc" value="8" min="1" max="10"><button data-run="accCreate" data-p='{"n":"#nAcc"}' class="pri">새 계정 만들기</button>
+        <span class="hint">처음 한 번만. 진짜 회원가입 · 골드 100 · 스타터 카드로 시작 · <b>IP당 1시간 10개까지</b> · 만든 봇은 다음 시연에서 그대로 이어서 씀</span>
+      </div>
+      <div class="row">
+        <input type="number" id="nSmp" value="20" min="1" max="200"><button data-run="accSamples" data-p='{"n":"#nSmp"}'>sample 계정 등록</button>
+        <span class="hint">많은 부하용. 서버 폴더에서 먼저 <code>node server\seed-samples.js 20</code></span>
+      </div>
+      <div class="row"><button data-run="accCheck">로그인 확인</button><button data-run="browserCheck">브라우저 봇 화면 확인</button></div>
+    </div>
+  </section>
+
+  <section class="pane" id="p-demo">
+    <div class="card" id="demoStart">
+      <h2>시연 시작</h2>
+      <p class="hint" id="demoWarn"></p>
+      <div class="row">
+        <label class="f" style="flex:0 1 120px">소켓 봇<input type="number" id="dSock" value="6" min="0" max="200"></label>
+        <label class="f" style="flex:0 1 120px">브라우저 봇<input type="number" id="dBrow" value="0" min="0" max="10"></label>
+        <label class="f" style="flex:0 1 150px">속도<select id="dSpeed"><option value="human">사람처럼</option><option value="fast">빠르게 (부하)</option></select></label>
+        <label class="f" style="flex:0 1 170px">계산량<select id="dBudget"><option value="light">가볍게 (봇 많을 때)</option><option value="full">정확하게</option></select></label>
+        <label style="display:flex;gap:6px;align-items:center;align-self:flex-end;font-size:13px"><input type="checkbox" id="dHeaded" checked> 브라우저 창 보이기</label>
+      </div>
+      <div class="row">
+        <label class="f" style="flex:0 1 150px">브라우저 창 크기<select id="dVp"><option value="">1280×720</option><option value="1024x640">1024×640</option><option value="900x560">900×560 (작은 화면)</option></select></label>
+      </div>
+      <div class="row"><button class="pri big" id="demoGo">시연 시작</button><button class="big" id="demoGoSel">고른 봇으로 시연 시작</button></div>
+      <h3>자동 운영 <span class="hint">켜 두면 봇들이 알아서 접속 → 몇 판 → 휴식 → 다시 접속. 동시 접속 수가 천천히 오르내립니다</span></h3>
+      <div class="row">
+        <label class="f" style="flex:0 1 120px">최소 동시 접속<input type="number" id="aMin" value="3" min="0" max="200"></label>
+        <label class="f" style="flex:0 1 120px">최대 동시 접속<input type="number" id="aMax" value="8" min="1" max="200"></label>
+        <label class="f" style="flex:0 1 140px">오르내림 주기(초)<input type="number" id="aPer" value="600" min="60" max="7200"></label>
+        <button class="pri big" id="autoGo" style="align-self:flex-end">자동 운영 시작</button>
+      </div>
+      <p class="hint">소켓 봇 = 화면 없이 서버에 접속 (가벼움, 부하용) · 브라우저 봇 = 진짜 크롬 창에서 마우스로 클릭 (보여주기용)</p>
+    </div>
+    <div id="demoLive" hidden>
+      <div class="card">
+        <h2>시연 중 <span class="hint" id="demoInfo"></span></h2>
+        <div class="tiles" id="demoTiles"></div>
+        <h3>봇 늘리기 · 줄이기</h3>
+        <div class="row">
+          <button class="big" data-demo='{"cmd":"add","kind":"socket","n":1}'>소켓 봇 +1</button>
+          <button class="big" data-demo='{"cmd":"add","kind":"socket","n":5}'>소켓 봇 +5</button>
+          <button class="big" data-demo='{"cmd":"add","kind":"socket","n":10}'>소켓 봇 +10</button>
+          <button class="big" data-demo='{"cmd":"add","kind":"browser","n":1}'>브라우저 봇 +1</button>
+          <button class="big" data-demo='{"cmd":"remove","n":1}'>봇 −1</button>
+          <button class="big" data-demo='{"cmd":"remove","n":5}'>봇 −5</button>
+        </div>
+        <div class="row">
+          <button id="addSel">선택한 봇 투입 (소켓)</button><button id="addSelB">선택한 봇 투입 (브라우저)</button><button id="remSel">선택한 봇 빼기</button>
+        </div>
+        <h3>자동 운영 <span class="hint" id="autoInfo"></span></h3>
+        <div class="row">
+          <label class="f" style="flex:0 1 110px">최소<input type="number" id="aMin2" value="3" min="0" max="200"></label>
+          <label class="f" style="flex:0 1 110px">최대<input type="number" id="aMax2" value="8" min="1" max="200"></label>
+          <button id="autoOn" class="pri" style="align-self:flex-end">자동 운영 켜기 / 설정 바꾸기</button><button id="autoOff" style="align-self:flex-end">자동 운영 끄기</button>
+        </div>
+        <div class="row">
+          <button data-demo='{"cmd":"pause"}'>일시정지</button><button data-demo='{"cmd":"resume"}'>계속</button>
+          <button class="danger" data-demo='{"cmd":"stop"}'>모든 봇 정지</button>
+          <button class="danger" id="demoEnd">시연 끝내기</button>
+          <a id="dashLink" target="_blank" style="margin-left:auto">대시보드 새 창으로 ↗</a>
+        </div>
+        <h3>동시성 시나리오 <span class="hint">(봇이 안 쓰는 계정으로 실행 · 남는 계정 <span id="freeAcc">-</span>개)</span></h3>
+        <div class="row" id="scBtns"></div>
+        <div id="scRes"></div>
+      </div>
+      <iframe id="dash" title="대시보드"></iframe>
+    </div>
+  </section>
+
+  <section class="pane" id="p-sim">
+    <div class="card">
+      <h2>경제 시뮬레이션 <span class="hint">서버 필요 없음</span></h2>
+      <div class="row">
+        <label class="f" style="flex:0 1 110px">봇 수<input type="number" id="eBots" value="5" min="2" max="8"></label>
+        <label class="f" style="flex:0 1 110px">봇당 판 수<input type="number" id="eGames" value="60" min="5" max="300"></label>
+        <label class="f" style="flex:0 1 140px">기준 시험 간격<input type="number" id="eEvery" value="15" min="3" max="50"></label>
+        <label style="display:flex;gap:6px;align-items:center;align-self:flex-end;font-size:13px"><input type="checkbox" id="eFast"> 가볍게 (빨리 보기)</label>
+        <button class="pri" id="ecoGo" style="align-self:flex-end">실행</button>
+      </div>
+      <p class="hint">새 계정에서 시작한 봇들이 판 → 골드 → 팩·제작 → 덱 개선 → 배팅을 반복합니다. 끝나면 아래 보고서 목록에 그래프가 생깁니다. (CPU에 따라 수십 분)</p>
+    </div>
+    <div class="card">
+      <h2>덱 · 카드</h2>
+      <div class="row"><input type="number" id="oRounds" value="6" min="1" max="20"><button data-run="deckOpt" data-p='{"rounds":"#oRounds"}'>추천 덱 최적화 (라운드)</button><span class="hint">결과: decks\opt_ui.json</span></div>
+      <div class="row"><input type="number" id="cvGames" value="5000" min="500" max="50000" step="500" style="width:100px"><button data-run="cardValues" data-p='{"games":"#cvGames"}'>카드 가치표 다시 만들기 (판)</button></div>
+    </div>
+    <div class="card">
+      <h2>돈 버는 전략 강화학습 <span class="hint">서버 필요 없음 · 학습 결과는 성격 「🧠 학습형」 봇이 씀</span></h2>
+      <div class="row"><input type="number" id="otGames" value="60" min="20" max="400"><button data-run="oddsTable" data-p='{"games":"#otGames"}'>① 승률표 다시 재기 (판)</button><span class="hint">덱 강도·치트 수별 승률. 수십 분 (이미 들어 있음)</span></div>
+      <div class="row"><input type="number" id="rlEp" value="200000" min="1000" max="1000000" step="10000" style="width:100px"><button class="pri" data-run="econRl" data-p='{"episodes":"#rlEp"}'>② 전략 학습 (판)</button><span class="hint">1분 안팎 · 결과 보고서 econ_rl.html 이 아래 목록에 생김</span></div>
+    </div>
+    <div class="card"><h2>보고서</h2><div id="reports"></div></div>
+  </section>
+
+  <section class="pane" id="p-test">
+    <div class="card">
+      <h2>자체 검사</h2>
+      <div class="grid3">
+        <button data-run="check1">검사 1: 시뮬레이션 기반</button>
+        <button data-run="check2">검사 2: 판단 로직</button>
+        <button data-run="checkBots">검사 3: 가짜 서버로 봇 · 시나리오</button>
+      </div>
+      <p class="hint">검사 3은 가짜 서버를 스스로 띄우므로 게임 서버가 꺼져 있어도 됩니다 (몇 분).</p>
+    </div>
+  </section>
+</div>
+
+<aside>
+  <section class="card">
+    <h2>작업 <span class="hint">눌러서 기록 보기</span></h2>
+    <div class="jobs" id="jobs"><p class="hint">아직 실행한 작업이 없습니다.</p></div>
+    <div id="logBox" hidden>
+      <div class="row" style="margin-top:10px"><b id="logTitle" style="flex:1"></b><button id="logStop" class="danger">중지</button></div>
+      <pre class="log" id="log"></pre>
+    </div>
+  </section>
+</aside>
+</div>
+<div class="toast" id="toast"></div>
+<script>
+const $ = id => document.getElementById(id), esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+let S = null, sel = null, cfgLoaded = false, followLog = true;
+const picked = new Set(); let tableKey = '';
+const pickedList = () => [...picked].filter(u => S && S.accounts.some(a => a.username === u));
+const SCEN = [['pack-race', '팩 동시 구매'], ['double-click', '더블클릭'], ['wallet-race', '지갑 동시 저장'], ['queue-storm', '매칭 폭주'], ['reconnect', '재접속'], ['tab-limit', '탭 5개'], ['all', '전부 실행']];
+const post = (u, b) => fetch(u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b || {}) }).then(async r => ({ ok: r.ok, d: await r.json().catch(() => ({})) }));
+function toast(t, bad) { const e = $('toast'); e.textContent = t; e.style.background = bad ? 'var(--bad)' : ''; e.style.display = 'block'; clearTimeout(e._t); e._t = setTimeout(() => e.style.display = 'none', 3500); }
+async function runJob(id, params) { const r = await post('/api/run', { id, params }); if (!r.ok) return toast(r.d.error || '실행 실패', true); sel = id; followLog = true; toast('시작: ' + r.d.title); refresh(); }
+
+document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => { document.querySelectorAll('#tabs button').forEach(x => x.classList.toggle('on', x === b)); document.querySelectorAll('.pane').forEach(p => p.classList.toggle('on', p.id === 'p-' + b.dataset.t)); });
+document.querySelectorAll('[data-run]').forEach(b => b.onclick = () => { const p = b.dataset.p ? JSON.parse(b.dataset.p) : {}; for (const k in p) if (typeof p[k] === 'string' && p[k][0] === '#') p[k] = $(p[k].slice(1)).value; runJob(b.dataset.run, p); });
+document.querySelectorAll('[data-demo]').forEach(b => b.onclick = async () => { const r = await post('/api/demo', JSON.parse(b.dataset.demo)); toast(r.ok ? b.textContent + ' ✓' : (r.d.error || '실패'), !r.ok); });
+$('saveCfg').onclick = async () => { const r = await post('/api/config', { server: $('cServer').value, aiDir: $('cAi').value, serverDir: $('cSrv').value, models: $('cModels').value }); toast(r.ok ? '설정 저장됨' : '저장 실패', !r.ok); refresh(); };
+const demoParams = extra => ({ socket: $('dSock').value, browser: $('dBrow').value, speed: $('dSpeed').value, budget: $('dBudget').value, headed: $('dHeaded').checked, viewport: $('dVp').value, ...extra });
+$('demoGo').onclick = () => runJob('demo', demoParams());
+$('demoGoSel').onclick = () => { const l = pickedList(); if (!l.length) return toast('봇 목록에서 봇을 먼저 체크하세요', true); runJob('demo', demoParams({ accounts: l, browser: 0 })); };
+$('autoGo').onclick = () => runJob('demo', demoParams({ auto: true, accounts: pickedList(), autoMin: $('aMin').value, autoMax: $('aMax').value, autoPeriod: $('aPer').value }));
+const demoCmd = async (b, okMsg) => { const r = await post('/api/demo', b); toast(r.ok ? okMsg : (r.d.error || '실패'), !r.ok); refresh(); };
+$('addSel').onclick = () => pickedList().length ? demoCmd({ cmd: 'add', kind: 'socket', names: pickedList() }, '선택한 봇 투입') : toast('봇을 먼저 체크하세요', true);
+$('addSelB').onclick = () => pickedList().length ? demoCmd({ cmd: 'add', kind: 'browser', names: pickedList() }, '선택한 봇 투입 (브라우저)') : toast('봇을 먼저 체크하세요', true);
+$('remSel').onclick = () => pickedList().length ? demoCmd({ cmd: 'remove', names: pickedList() }, '선택한 봇 빼기') : toast('봇을 먼저 체크하세요', true);
+$('autoOn').onclick = () => demoCmd({ cmd: 'auto', on: true, min: $('aMin2').value, max: $('aMax2').value }, '자동 운영 켜짐');
+$('autoOff').onclick = () => demoCmd({ cmd: 'auto', on: false }, '자동 운영 꺼짐');
+$('selAll').onclick = () => { S.accounts.forEach(a => picked.add(a.username)); tableKey = ''; render(); };
+$('selNone').onclick = () => { picked.clear(); tableKey = ''; render(); };
+$('bulkPersona').onchange = async e => { const v = e.target.value; e.target.value = ''; if (!v || !pickedList().length) return toast('봇을 먼저 체크하세요', true); await demoCmd({ cmd: 'persona', persona: v, names: pickedList() }, '성격 바꿈'); tableKey = ''; };
+$('selForget').onclick = async () => { const l = pickedList(); if (!l.length) return toast('봇을 먼저 체크하세요', true); if (!confirm(`${l.length}명을 봇 목록에서 뺄까요? (서버 계정은 남습니다)`)) return; const r = await post('/api/accounts/remove', { names: l }); l.forEach(u => picked.delete(u)); toast(r.ok ? `${r.d.removed}명 뺌` : '실패', !r.ok); tableKey = ''; refresh(); };
+document.querySelectorAll('#tabs button').forEach(b => b.addEventListener('click', () => { $('botsCard').hidden = !['prep', 'demo'].includes(b.dataset.t); }));
+$('demoEnd').onclick = async () => { await post('/api/demo', { cmd: 'stop' }).catch(() => {}); setTimeout(() => post('/api/stop', { id: 'demo' }).then(refresh), 2500); toast('봇을 정리하고 시연을 끝냅니다…'); };
+$('ecoGo').onclick = () => runJob('economy', { bots: $('eBots').value, games: $('eGames').value, every: $('eEvery').value, fast: $('eFast').checked });
+$('logStop').onclick = async () => { if (sel === 'demo') await post('/api/demo', { cmd: 'stop' }).catch(() => {}); await post('/api/stop', { id: sel }); refresh(); };
+$('log').addEventListener('scroll', e => { const l = e.target; followLog = l.scrollTop + l.clientHeight >= l.scrollHeight - 30; });
+$('scBtns').innerHTML = SCEN.map(([id, t]) => `<button data-sc="${id}"${id === 'all' ? ' class="pri"' : ''}>${t}</button>`).join('');
+$('scBtns').querySelectorAll('button').forEach(b => b.onclick = async () => { const r = await post('/api/demo', { cmd: 'scenario', id: b.dataset.sc }); toast(r.ok ? '시나리오 실행 중…' : (r.d.error || '실패'), !r.ok); });
+
+const fmtT = t => new Date(t).toLocaleTimeString('ko-KR', { hour12: false });
+function render() {
+  const s = S, r = s.ready;
+  if (!cfgLoaded) { $('cServer').value = s.cfg.server; $('cAi').value = s.cfg.aiDir; $('cSrv').value = s.cfg.serverDir; $('cModels').value = s.cfg.models; cfgLoaded = true; }
+  const chip = (ok, on, off, optional) => `<span class="chip ${ok ? 'ok' : optional ? 'opt' : 'no'}">${ok ? on : off}</span>`;
+  $('chips').innerHTML = chip(s.serverUp, `게임 서버 켜짐 · ${esc(s.cfg.server)}`, `게임 서버 꺼짐 · ${esc(s.cfg.server)}`) + chip(r.ws, '패키지 OK', '패키지 설치 필요') + chip(r.models.length, `모델 ${r.models.join(', ')}`, '모델 없음')
+    + chip(r.cardValues, '카드 가치표 OK', '카드 가치표 없음') + chip(r.econQ, '🧠 학습형 준비됨', '🧠 학습형: 학습 필요', true) + chip(r.serverRules, '경제 규칙: 서버와 같음', '경제 규칙: 기본값 (가져오기 권장)', true) + chip(r.playwright, '브라우저 봇 가능', '브라우저 봇: 준비 필요', true)
+    + chip(s.accounts.length, `봇 계정 ${s.accounts.length}개`, '봇 계정 없음') + (s.demo ? '<span class="chip ok">시연 중</span>' : '');
+  const P = s.personas || {}, live = s.demo && s.demo.accounts ? Object.fromEntries(s.demo.accounts.map(a => [a.username, a])) : {};
+  const bs = (s.demo && s.demo.botStates) || {};
+  const ST = { login: '로그인', shop: '상점', thinking: '계산 중', queue: '대기열', pvp: '유저 대전', ai: 'AI 대전', bet: '배팅', paused: '일시정지', stopped: '멈춤', error: '오류', resting: '휴식' };
+  const rows = s.accounts.map(a => { const l = live[a.username] || {}, st = bs[a.nickname] || bs[a.username];
+    const status = l.online ? `<span class="on-dot run"></span>${esc(ST[st] || st || '실행 중')}` : l.restUntil > Date.now() ? `<span class="on-dot rest"></span>휴식 ${Math.ceil((l.restUntil - Date.now()) / 1000)}초` : '<span class="on-dot"></span>쉬는 중';
+    return { a, status, key: [a.username, a.persona, a.games, a.gold, a.cards, status, picked.has(a.username)].join('|') }; });
+  const key = rows.map(r => r.key).join('/') + Object.keys(P).join();
+  if (key !== tableKey && !(document.activeElement && document.activeElement.closest && document.activeElement.closest('#botTable select'))) {
+    tableKey = key;
+    const opt = cur => Object.entries(P).map(([k, v]) => `<option value="${k}"${k === cur ? ' selected' : ''}>${v.icon} ${esc(v.label)}</option>`).join('') + (cur && !P[cur] ? `<option selected>${esc(cur)}</option>` : !cur ? '<option value="" selected>(처음 실행할 때 정함)</option>' : '');
+    $('botTable').innerHTML = s.accounts.length ? '<tr><th><input type="checkbox" id="chkAll"></th><th>닉네임</th><th>아이디</th><th>성격</th><th>상태</th><th>누적 판</th><th>승률</th><th>골드</th><th>카드</th><th>마지막 실행</th></tr>'
+      + rows.map(({ a, status }) => `<tr class="${picked.has(a.username) ? 'sel' : ''}"><td><input type="checkbox" data-u="${esc(a.username)}"${picked.has(a.username) ? ' checked' : ''}></td><td><b>${esc(a.nickname)}</b></td><td class="hint">${esc(a.username)}${a.kind === 'sample' ? ' · sample' : ''}</td>
+        <td><select data-pu="${esc(a.username)}" title="${esc((P[a.persona] || {}).desc || '')}">${opt(a.persona)}</select></td><td>${status}</td><td>${a.games || '-'}</td><td>${a.games ? Math.round(a.wins / a.games * 100) + '%' : '-'}</td><td>${a.gold ?? '-'}</td><td>${a.cards ?? '-'}</td><td class="hint">${a.at ? new Date(a.at).toLocaleString('ko-KR') : '아직 안 씀'}</td></tr>`).join('')
+      : '<tr><td class="hint">계정이 없습니다. ① 준비에서 「새 계정 만들기」를 누르세요.</td></tr>';
+    $('botTable').querySelectorAll('input[data-u]').forEach(c => c.onchange = () => { c.checked ? picked.add(c.dataset.u) : picked.delete(c.dataset.u); tableKey = ''; render(); });
+    const all = $('chkAll'); if (all) { all.checked = s.accounts.length && s.accounts.every(a => picked.has(a.username)); all.onchange = () => { s.accounts.forEach(a => all.checked ? picked.add(a.username) : picked.delete(a.username)); tableKey = ''; render(); }; }
+    $('botTable').querySelectorAll('select[data-pu]').forEach(x => x.onchange = async () => { await demoCmd({ cmd: 'persona', persona: x.value, names: [x.dataset.pu] }, '성격 바꿈'); tableKey = ''; });
+  }
+  if ($('bulkPersona').options.length <= 1) $('bulkPersona').insertAdjacentHTML('beforeend', Object.entries(P).map(([k, v]) => `<option value="${k}">${v.icon} ${esc(v.label)} — ${esc(v.desc || '')}</option>`).join(''));
+  const n = pickedList().length; $('selInfo').textContent = `선택 ${n}명`; $('demoGoSel').textContent = n ? `고른 봇 ${n}명으로 시연 시작` : '고른 봇으로 시연 시작';
+  $('botsInfo').textContent = `${s.accounts.length}명 · 실행 중 ${Object.values(live).filter(a => a.online).length}명`;
+  if (s.demo && s.demo.auto) { const A = s.demo.auto;
+    if (!$('aMin2').dataset.synced && document.activeElement !== $('aMin2') && document.activeElement !== $('aMax2')) { $('aMin2').value = A.min; $('aMax2').value = A.max; $('aMin2').dataset.synced = '1'; } $('autoInfo').textContent = A.on ? `켜짐 · 목표 ${A.target}명 (${A.min}~${A.max}) · 접속 ${A.joins} · 퇴장 ${A.leaves} · 휴식 중 ${A.resting} · 오류 재시작 ${A.restarts}` : '꺼짐'; }
+  // 시연
+  const running = (s.jobs.find(j => j.id === 'demo') || {}).state === 'running';
+  $('demoStart').hidden = running; $('demoLive').hidden = !running;
+  $('demoWarn').innerHTML = [!s.serverUp && '<span class="bad">게임 서버가 꺼져 있습니다. 서버 폴더에서 <code>npm start</code> 로 먼저 켜세요.</span>', !s.accounts.length && '<span class="warn">봇 계정이 없습니다 → ① 준비에서 만드세요.</span>', +$('dBrow').value > 0 && !r.playwright && '<span class="warn">브라우저 봇은 「브라우저 봇 준비」가 필요합니다.</span>'].filter(Boolean).join('<br>');
+  $('demoGo').disabled = $('demoGoSel').disabled = $('autoGo').disabled = !s.serverUp || !s.accounts.length || running;
+  const link = `http://localhost:${s.demoPort}`; $('dashLink').href = link;
+  if (running && $('dash').dataset.on !== '1' && s.demo) { $('dash').src = link; $('dash').dataset.on = '1'; }
+  if (!running) { $('dash').dataset.on = ''; $('dash').removeAttribute('src'); $('aMin2').dataset.synced = ''; }
+  if (s.demo) {
+    const d = s.demo, T = [['접속 중인 봇', d.online], ['대전 중', d.inMatch], ['초당 요청', d.rps], ['p95 응답', d.p95 + 'ms'], ['오류율', (d.errRate * 100).toFixed(1) + '%'], ['깐 팩', d.packs], ['판 수', d.games.pvp + d.games.ai + d.games.bet]];
+    $('demoTiles').innerHTML = T.map(([k, v]) => `<div class="tile"><b>${esc(v)}</b><span>${k}</span></div>`).join('');
+    $('freeAcc').textContent = d.freeAccounts; $('demoInfo').textContent = `봇 ${d.bots}명`;
+    $('scRes').innerHTML = d.scenarios.map(x => `<div class="sc"><span><b class="${x.skip ? 'skip' : x.pass ? 'pass' : 'fail'}">${x.skip ? '건너뜀' : x.pass ? '✓ 통과' : '✗ 실패'}</b> ${esc(x.title)}</span><span class="hint">${esc((x.lines || []).join(' / ')).slice(0, 140)}</span></div>`).join('');
+  } else if (running) $('demoTiles').innerHTML = '<p class="hint">봇을 띄우는 중…</p>';
+  // 보고서
+  $('reports').innerHTML = s.reports.length ? s.reports.map(x => `<div class="sc"><a href="/out/${encodeURIComponent(x.f)}" target="_blank">${esc(x.f)}</a><span class="hint">${new Date(x.t).toLocaleString('ko-KR')}</span></div>`).join('') : '<p class="hint">아직 보고서가 없습니다.</p>';
+  // 작업
+  const jobs = [...s.jobs].sort((a, b) => b.started - a.started);
+  if (jobs.length) $('jobs').innerHTML = jobs.map(j => `<div class="j${j.id === sel ? ' sel' : ''}" data-id="${j.id}"><span class="dot ${j.state}"></span><div class="t"><b>${esc(j.title)}</b><div>${fmtT(j.started)} · ${({ running: '실행 중', ok: '완료', fail: '실패', stopped: '중지됨' })[j.state]} · ${esc(j.last)}</div></div></div>`).join('');
+  $('jobs').querySelectorAll('.j').forEach(e => e.onclick = () => { sel = e.dataset.id; followLog = true; refresh(); });
+  const cur = jobs.find(j => j.id === sel);
+  $('logBox').hidden = !cur;
+  if (cur) { $('logTitle').textContent = cur.title; $('logStop').disabled = cur.state !== 'running'; if (cur.lines) { const l = $('log'); l.textContent = cur.lines.join('\n'); if (followLog) l.scrollTop = l.scrollHeight; } }
+}
+async function refresh() { try { S = await (await fetch('/api/state' + (sel ? '?log=' + encodeURIComponent(sel) : ''))).json(); render(); } catch (_) { $('chips').innerHTML = '<span class="chip no">제어판 서버와 연결이 끊겼습니다 (open_ui.bat 창이 닫혔나요?)</span>'; } }
+{ const t = location.hash.slice(1); const b = document.querySelector(`#tabs button[data-t="${t}"]`); if (b) b.click(); }
+refresh(); setInterval(refresh, 1000);
+</script>
+</body>
+</html>

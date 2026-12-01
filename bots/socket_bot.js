@@ -8,7 +8,15 @@ const { getBot } = require('../sim/env.js');
 const B = require('../sim/brain.js');
 const R = require('../sim/rules.js');
 const D = require('../sim/deck_rules.js');
-const { playLocal, chooseMulligan, think, newStats, countAction, sleep } = require('./local_game.js');
+const { playLocal, chooseMulligan, think, newStats, countAction, sleep, safeDecide } = require('./local_game.js');
+const fs = require('node:fs');
+const path = require('node:path');
+const ERR_LOG = path.join(__dirname, '..', 'out', 'pvp_errors.log');
+const STATE_DIR = process.env.BOT_STATE_DIR || path.join(__dirname, 'state');
+const stateFile = u => path.join(STATE_DIR, String(u).replace(/[^\w가-힣-]/g, '_') + '.json');
+// 봇이 서버 DB 밖에서 기억하는 것: 누적 판 수·승·팩·제작, 덱 최적화 진행, 결정 기록, 로그인 세션
+function loadBotState(u) { try { return JSON.parse(fs.readFileSync(stateFile(u), 'utf8')); } catch (_) { return null; } }
+function saveBotState(u, o) { try { fs.mkdirSync(STATE_DIR, { recursive: true }); fs.writeFileSync(stateFile(u), JSON.stringify(o)); } catch (_) {} }
 
 function dayKey(now = new Date()) {                         // economy.js 와 같은 하루 기준 (새벽 RESET_HOUR 시)
   const d = new Date(now.getTime() - R.ECON.RESET_HOUR * 3600 * 1000), p = n => String(n).padStart(2, '0');
@@ -29,12 +37,19 @@ class SocketBot {
     this.state = state;
     if (!this.metrics) return;
     const s = this.st || {};
-    this.metrics.bot(this.name, { kind: 'socket', persona: B.PERSONAS[this.persona] ? B.PERSONAS[this.persona].label : this.persona, state, gold: s.gold, dust: s.dust,
+    this.metrics.bot(this.name, { kind: 'socket', fallbacks: this.fallbackActs || 0, persona: B.PERSONAS[this.persona] ? `${B.PERSONAS[this.persona].icon} ${B.PERSONAS[this.persona].label}` : this.persona, state, gold: s.gold, dust: s.dust,
       games: s.games, wins: s.wins, packs: s.packs, cards: s.collection ? s.collection.size() : 0, ...extra });
   }
 
   // ---------- 시작 ----------
   async login() {
+    const saved = loadBotState(this.account.username);
+    if (saved && saved.cookie) {                                  // 지난번 세션이 살아 있으면 로그인 없이 이어서
+      this.api.cookie = saved.cookie;
+      const me = await this.api.me();
+      if (me.ok) { this.resumed = true; return; }
+      this.api.cookie = '';
+    }
     let r = await this.api.login(this.account.username, this.account.password);
     if (r.status === 401 && this.account.autoSignup) r = await this.api.signup(this.account.username, this.account.nickname || this.account.username, this.account.password);
     if (!r.ok) throw new Error(`로그인 실패 (${r.status}): ${r.data.error || ''}`);
@@ -43,6 +58,8 @@ class SocketBot {
     const s = await this.api.save(); if (!s.ok) throw new Error('저장 불러오기 실패 ' + s.status);
     const p = await this.api.progress(), sh = await this.api.shop();
     const st = this.st || B.newState({ rng: Math.random });
+    if (!this.st) { const saved = loadBotState(this.account.username);
+      if (saved && saved.stats) { for (const k of ['games', 'wins', 'packs', 'crafted', 'newCards', 'gamesSinceOpt']) if (Number.isFinite(saved.stats[k])) st[k] = saved.stats[k]; st.everOptimized = !!saved.stats.everOptimized; st.log = Array.isArray(saved.log) ? saved.log : []; this.prevGames = st.games; } }
     const w = s.data.wallet;
     st.gold = w.gold; st.wallet = { ...w };
     st.collection = D.Collection.fromJSON(s.data.collection || {});
@@ -58,8 +75,11 @@ class SocketBot {
       if (m.t === 'match' || m.t === 'status' || m.t === 'error' || m.t === 'presence') { if (m.t === 'match') this.last = m; if (m.t === 'status') this.lastStatus = m; }
       const ws = this.waiters; this.waiters = []; ws.forEach(f => f(m));
     };
-    await this.api.openWs(onMsg);
-    this.api.once('wsclose', () => { if (this.running) setTimeout(() => this.connectWs().catch(e => this.ev('ws', '다시 연결 실패: ' + e.message)), 1000 + Math.random() * 2000); });
+    const ws = await this.api.openWs(onMsg);
+    ws.on('close', () => {                                       // 일부러 닫은 게 아니면 다시 붙는다 (한 번만)
+      if (!this.running || ws.__manual || this.api.ws) return;
+      setTimeout(() => { if (this.running && !this.api.ws) this.connectWs().catch(e => this.ev('ws', '다시 연결 실패: ' + e.message)); }, 1000 + Math.random() * 2000);
+    });
   }
   nextMsg(ms) { return new Promise(res => { const t = setTimeout(() => { this.waiters = this.waiters.filter(f => f !== h); res(null); }, ms); const h = m => { clearTimeout(t); res(m); }; this.waiters.push(h); }); }
 
@@ -67,15 +87,16 @@ class SocketBot {
     this.running = true; this.status('login');
     try {
       await this.login(); await this.load(); await this.connectWs();
-      this.ev('login', `접속 · 골드 ${this.st.gold} · 카드 ${this.st.collection.size()}장`);
-      while (this.running && this.st.games < this.maxGames) {
+      this.ev('login', `${this.resumed ? '저장된 세션으로 재접속' : '로그인'} · 골드 ${this.st.gold} · 카드 ${this.st.collection.size()}장${this.prevGames ? ` · 지난번까지 ${this.prevGames}판` : ''}`);
+      const startGames = this.st.games;
+      while (this.running && this.st.games - startGames < this.maxGames) {
         if (this.paused) { this.status('paused'); await sleep(500); continue; }
-        await this.step();
+        await this.step(); this.persist();
         await sleep(think(this.speed, { legal: [] }) / 2);                          // 로비에서 잠깐 머뭇
       }
       this.status('stopped');
     } catch (e) { this.status('error', { error: e.message }); this.ev('error', e.message); }
-    finally { this.api.closeWs(); }
+    finally { this.running = false; this.persist(); this.api.closeWs(); }
   }
   async stop() {                                              // 판 도중에 멈추면 항복하고 나간다 (상대가 60초 동안 기다리지 않게)
     this.running = false;
@@ -146,12 +167,12 @@ class SocketBot {
       const placed = { ...w, gold: w.gold - plan.bet, bet: plan.bet };
       const r = await this.api.putWallet(placed);                                     // 시작할 때 차감·저장 (도중에 나가면 몰수)
       if (!r.ok) { this.ev('bet', `배팅 저장 실패 ${r.status} → 다시 불러옴`); return this.load(); }
-      const roll = R.rollCheats(plan.tier); mods = roll.mods; cheatIds = roll.list.map(c => c.id);
-      this.ev('bet', `${plan.reason}${roll.list.length ? ' · 치트: ' + roll.list.map(c => c.name).join(', ') : ''}`);
+      const roll = R.rollBetCheats(plan.tier, plan.ai); mods = roll.mods; cheatIds = roll.list.map(c => c.id);
+      this.ev('bet', `${plan.reason}${roll.list.length ? ` · 치트 ${roll.list.length}개: ` + roll.list.slice(0, 6).map(c => c.name).join(', ') + (roll.list.length > 6 ? ' …' : '') : ''}`);
       if (this.metrics) this.metrics.econ.goldBet += plan.bet;
     }
-    this.status(kind, { last: kind === 'bet' ? `배팅 ${plan.bet}G ${plan.tier}%` : 'AI 대전 (중급2)' });
-    const g = await playLocal({ pilot: this.pilotName, ai: this.ai, deck: this.st.deck, mods, cheatIds, speed: this.speed, stop: () => !this.running });
+    this.status(kind, { last: kind === 'bet' ? `${plan.ai === 'hard' ? '상급' : '중급2'} 배팅 ${plan.bet}G ${plan.tier}%` : 'AI 대전 (중급2)' });
+    const g = await playLocal({ pilot: this.pilotName, ai: kind === 'bet' && plan.ai === 'hard' ? 'rl_dqn_best' : this.ai, deck: this.st.deck, mods, cheatIds, speed: this.speed, stop: () => !this.running });
     if (!g) return;
     const cur = { ...(this.api.wallet || w) };
     let pay = 0, next = { ...cur };
@@ -170,6 +191,30 @@ class SocketBot {
   }
 
   // ---------- 유저 대전 (서버가 판 진행, 봇은 행동만 보냄) ----------
+  // 판단 오류·서버 거부 기록: 대시보드 + out\pvp_errors.log (같은 오류는 봇마다 3번까지만 자세히)
+  logDecideError(who, e, view) {
+    const key = who + ':' + String(e.message).slice(0, 80); this.errSeen = this.errSeen || {};
+    const n = this.errSeen[key] = (this.errSeen[key] || 0) + 1;
+    if (n === 1) this.ev('error', `${who === 'pilot' ? '학습 봇 판단 오류 → 규칙 봇이 대신' : who === 'server' ? '서버가 행동 거부' : '규칙 봇 오류'}: ${e.message}`);
+    if (n > 3) return;
+    try {
+      fs.mkdirSync(path.dirname(ERR_LOG), { recursive: true });
+      const hand = (view.me && view.me.hand || []).map(c => `${c.name}(${c.cost})`).join(', '), board = [...((view.me && view.me.board) || []), ...((view.opp && view.opp.board) || [])].map(c => c.name).join(', ');
+      fs.appendFileSync(ERR_LOG, `\n[${new Date().toISOString()}] ${this.name} · ${who}\n${e.stack || e.message}\n손패: ${hand}\n전장: ${board}\n영웅 능력: ${JSON.stringify(view.me && view.me.heroPower)}\n합법 행동: ${JSON.stringify((view.legal || []).slice(0, 12))}\n`);
+    } catch (_) {}
+  }
+  persist() {
+    if (!this.st) return;
+    const s = this.st;
+    saveBotState(this.account.username, { persona: this.persona, cookie: this.api.cookie, at: new Date().toISOString(),
+      stats: { everOptimized: !!s.everOptimized, games: s.games, wins: s.wins, packs: s.packs, crafted: s.crafted, newCards: s.newCards, gamesSinceOpt: s.gamesSinceOpt, gold: s.gold, cards: s.collection ? s.collection.size() : 0 },
+      log: (s.log || []).slice(-60) });
+  }
+  // 유저 대전 추적: 봇마다 처음 2판은 매 턴 받은 화면·보낸 행동·서버 응답을 out\pvp_trace.log 에 한 줄씩
+  trace(line) {
+    if ((this.tracedMatches || 0) > 2 && !process.env.BOT_TRACE) return;
+    try { fs.mkdirSync(path.dirname(ERR_LOG), { recursive: true }); fs.appendFileSync(path.join(path.dirname(ERR_LOG), 'pvp_trace.log'), `[${new Date().toISOString().slice(11, 23)}] ${this.name} ${line}\n`); } catch (_) {}
+  }
   liveMatch() { return !!(this.last && this.last.matchId && !this.last.result && this.last.phase !== 'over'); }
   async doPvp(resume = false) {
     if (!this.api.ws) await this.connectWs();
@@ -193,24 +238,35 @@ class SocketBot {
     this.status('pvp', { last: `유저 대전 vs ${this.last.opp && this.last.opp.name}` });
     this.ev('pvp', `매칭: vs ${this.last.opp && this.last.opp.name}`);
     const pilot = getBot(this.pilotName).bot;
-    let acted = -1, mullDone = false, result = null;
+    this.tracedMatches = (this.tracedMatches || 0) + 1;
+    this.trace(`=== 매칭 ${matchId} vs ${this.last.opp && this.last.opp.name} · 내 좌석 ${this.last.seat} · phase ${this.last.phase}`);
+    let acted = -1, mullDone = false, result = null, lastSeen = '';
     while (this.running) {
       const m = this.last;
       if (!m || m.matchId !== matchId) { await this.nextMsg(3000); continue; }
-      if (m.result || m.phase === 'over') { result = m.result; break; }
+      if (m.result || m.phase === 'over') { result = m.result; this.trace(`끝: ${JSON.stringify(m.result)}`); break; }
+      { const sig = `seq ${m.seq} phase ${m.phase} turnSeat ${m.turnSeat} seat ${m.seat} 행동수 ${(m.view && m.view.legal || []).length} 마나 ${m.view && m.view.me ? m.view.me.mana : '?'} 손패 ${m.view && m.view.me ? m.view.me.hand.length : '?'}`;
+        if (sig !== lastSeen) { lastSeen = sig; this.trace('받음 ' + sig + ' 합법 ' + (m.view && m.view.legal || []).map(l => l.type).join(',')); } }
       if (m.phase === 'mulligan' && !m.mulligan.done && !mullDone) {
         mullDone = true; await sleep((m.introMs || 0) + think(this.speed, { legal: [] }));
         const ids = chooseMulligan(m.view.me.hand, m.mulligan.startIds || []);
-        await this.api.mulligan(matchId, ids);
+        const mr = await this.api.mulligan(matchId, ids); this.trace(`멀리건 ${JSON.stringify(ids)} → ${mr.status} ${mr.ok ? '' : mr.data.error || ''}`);
       } else if (m.phase === 'play' && m.turnSeat === m.seat && m.seq !== acted && (m.view.legal || []).length) {
         acted = m.seq;
         await sleep(think(this.speed, m.view));
         if (this.last !== m && this.last.seq !== m.seq) continue;                     // 생각하는 사이 화면이 바뀜
-        let a; try { a = pilot.decide(m.view); } catch (e) { a = { type: 'END_TURN' }; }
+        const { a, by } = safeDecide(pilot, m.view, (who, e) => this.logDecideError(who, e, m.view));
+        if (by !== 'pilot') this.fallbackActs = (this.fallbackActs || 0) + 1;
         countAction(stats, m.view, a);
         const r = await this.api.action(matchId, m.seq, a);
-        if (r.status === 409) { this.ev('pvp', '낡은 화면(409) → 다시 동기화'); acted = -1; this.api.closeWs(); await sleep(300); await this.connectWs(); }
-        else if (r.status === 400) { await this.api.action(matchId, m.seq, { type: 'END_TURN' }); }
+        this.trace(`보냄 seq ${m.seq} ${JSON.stringify(a)} (판단: ${by}) → ${r.status}${r.ok ? '' : ' ' + (r.data.error || '')}`);
+        if (r.status === 409) { this.ev('pvp', '낡은 화면(409) → 다시 동기화'); acted = -1; if (this.api.ws) this.api.ws.__manual = true; this.api.closeWs(); await sleep(300); await this.connectWs(); }
+        else if (r.status === 400) {                                                  // 서버가 거부: 이유를 남기고, 다른 행동으로 한 번 더
+          this.logDecideError('server', new Error(`서버 거부 400: ${r.data.error || ''} · 행동 ${JSON.stringify(a)}`), m.view);
+          const alt = (m.view.legal || []).find(l => l.type !== 'END_TURN' && JSON.stringify(l) !== JSON.stringify(a));
+          const r2 = alt ? await this.api.action(matchId, m.seq, alt) : { status: 400 };
+          if (r2.status === 400) await this.api.action(matchId, m.seq, { type: 'END_TURN' });
+        }
         else if (r.status === 429) { await sleep(3000); acted = -1; }
       }
       if (this.last === m) await this.nextMsg(m.phase === 'play' ? 15000 : 5000);   // 그 사이 새 화면이 이미 왔으면 기다리지 않는다
@@ -227,4 +283,4 @@ class SocketBot {
   }
 }
 
-module.exports = { SocketBot, dayKey };
+module.exports = { SocketBot, dayKey, loadBotState, saveBotState, STATE_DIR };

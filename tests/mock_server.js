@@ -95,6 +95,7 @@ function createMock({ signupLimit = 10, turnMs = 60000, reconnectMs = 60000, log
       if (!/application\/json/.test(req.headers['content-type'] || '')) return J(res, 415, { error: 'JSON 요청만 받아요.' });
     }
     let b = {}; try { b = raw ? JSON.parse(raw) : {}; } catch (_) { return J(res, 400, { error: '잘못된 JSON' }); }
+    if (p === '/api/health') return J(res, 200, { ok: true });
     if (p === '/api/signup' && M === 'POST') {
       const ip = req.socket.remoteAddress, hits = (signups.get(ip) || []).filter(t => Date.now() - t < 3600e3);
       if (!/^[A-Za-z0-9_가-힣]{3,16}$/.test(b.username || '') || (b.password || '').length < 8) return J(res, 400, { error: '형식' });
