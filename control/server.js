@@ -94,7 +94,7 @@ async function state(withLogs) {
   const [up, demo] = await Promise.all([health(cfg.server), demoState()]);
   let personas = {}, orderTypes = {}, tiers = {}; try { const B = brain(), R = require(path.join(ROOT, 'sim', 'rules.js')); personas = Object.fromEntries(Object.entries(B.PERSONAS).map(([k, v]) => [k, { label: v.label, icon: v.icon, desc: v.desc }])); orderTypes = B.ORDERS; tiers = { mid: R.ECON.BET_TIERS, hard: R.HARD_BET_TIERS }; } catch (_) {}
   return { cfg, serverUp: up, personas, orderTypes, tiers, demo: demo && { auto: demo.auto, accounts: demo.accounts, botStates: Object.fromEntries((demo.bots || []).map(b => [b.name, b.state])),
-    botInfo: Object.fromEntries((demo.bots || []).map(b => [b.username || b.name, { name: b.name, state: b.state, kind: b.kind, manual: !!b.manual, order: b.order || '', last: b.last || '' }])), online: demo.online, inMatch: demo.inMatch, bots: demo.bots.length, rps: demo.rps, p95: demo.p95, errRate: demo.errRate, packs: demo.econ.packs, games: demo.games, freeAccounts: demo.freeAccounts, scenarios: demo.scenarios.slice(0, 6) },
+    botInfo: Object.fromEntries((demo.bots || []).map(b => [b.username || b.name, { name: b.name, state: b.state, kind: b.kind, manual: !!b.manual, order: b.order || '', last: b.last || '', heroPower: b.heroPower || '' }])), online: demo.online, inMatch: demo.inMatch, bots: demo.bots.length, rps: demo.rps, p95: demo.p95, errRate: demo.errRate, packs: demo.econ.packs, games: demo.games, freeAccounts: demo.freeAccounts, scenarios: demo.scenarios.slice(0, 6) },
     ready: ready(), accounts: accounts(), reports: reports(), demoPort: DEMO_PORT,
     jobs: [...jobs.values()].map(j => ({ id: j.id, title: j.title, state: j.state, started: j.started, ended: j.ended, long: j.long, last: j.lines[j.lines.length - 1] || '', lines: withLogs === j.id ? j.lines : undefined })) };
 }
@@ -107,6 +107,7 @@ const handler = async (req, res) => {
   if (req.method !== 'GET' && req.headers.origin && new URL(req.headers.origin).host !== req.headers.host) return J(res, 403, { error: '다른 사이트의 요청은 받지 않습니다' });
   try {
     if (u.pathname === '/') { res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' }); return res.end(fs.readFileSync(path.join(__dirname, 'ui.html'))); }
+    if (u.pathname === '/help') { res.writeHead(302, { Location: '/#help' }); return res.end(); }   // 도움말 바로 가기
     if (u.pathname === '/api/state') return J(res, 200, await state(u.searchParams.get('log')));
     if (u.pathname === '/api/config' && req.method === 'POST') { const b = await body(req), c = loadCfg();
       for (const k of Object.keys(DEFAULT_CFG)) if (typeof b[k] === 'string') c[k] = b[k].trim(); saveCfg(c); return J(res, 200, { ok: true, cfg: c }); }

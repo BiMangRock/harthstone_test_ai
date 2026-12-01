@@ -20,17 +20,23 @@ const load = () => (fs.existsSync(FILE) ? JSON.parse(fs.readFileSync(FILE, 'utf8
 const save = list => fs.writeFileSync(FILE, JSON.stringify(list, null, 1), 'utf8');
 
 async function create(base, n, prefix = 'aibot', log = console.log) {
-  const list = load(); let made = 0;
+  const list = load(); let made = 0, clash = 0;
   let i = 1; const taken = new Set(list.map(a => a.username.toLowerCase()));
+  const nickTaken = new Set(list.map(a => (a.nickname || '').toLowerCase()));          // 내 목록 + 서버가 '이미 있음'이라고 한 닉네임
+  const MAX_CLASH = 30;                                                                 // 연달아 이만큼 겹치면 멈춤 (끝없이 다시 시도하지 않게)
   while (made < n) {
     const username = `${prefix}${String(i).padStart(2, '0')}`; i++;
     if (taken.has(username)) continue;
-    const nickname = makeNick(Math.random, new Set(load().map(a => (a.nickname || '').toLowerCase())));
+    const nickname = makeNick(null, nickTaken);
     const password = crypto.randomBytes(9).toString('base64url');
     const api = new Api(base);
     const r = await api.signup(username, nickname, password);
-    if (r.status === 201) { list.push({ username, nickname, password, kind: 'fresh', created: new Date().toISOString() }); save(list); made++; log(`  + ${username} (${nickname})`); continue; }
-    if (r.status === 409) { log(`  · ${username} 또는 ${nickname} 이(가) 이미 있음 → 다른 이름으로`); continue; }
+    if (r.status === 201) { list.push({ username, nickname, password, kind: 'fresh', created: new Date().toISOString() }); save(list); nickTaken.add(nickname.toLowerCase()); made++; clash = 0; log(`  + ${username} (${nickname})`); continue; }
+    if (r.status === 409) {
+      nickTaken.add(nickname.toLowerCase()); taken.add(username);                       // 아이디·닉네임 중 무엇이 겹쳤든 둘 다 다음 것으로
+      if (++clash >= MAX_CLASH) { log(`  ✋ 아이디·닉네임이 서버에서 ${MAX_CLASH}번 연달아 겹쳐 멈춤 (${made}개 만듦). --prefix 로 다른 아이디 앞글자를 써 보세요.`); break; }
+      log(`  · ${username} 또는 ${nickname} 이(가) 서버에 이미 있음 → 다음 이름으로`); continue;
+    }
     if (r.status === 429) { log(`  ✋ 서버 가입 제한(IP당 1시간 10번)에 걸림. ${made}개 만듦. 1시간 뒤 다시 하거나 samples 를 쓰세요.`); break; }
     log(`  ✗ ${username}: ${r.status || ''} ${r.data.error || ''}`); if (!made) process.exitCode = 1; break;
   }

@@ -1,20 +1,32 @@
 'use strict';
 // 봇 닉네임: "봇_" + 꾸밈말 + 이름  (예: 봇_친절한금자씨, 봇_졸린두부)
 // 서버 규칙: 2~12자, 한글·영문·숫자·밑줄(_)만 (띄어쓰기 불가), 다른 사람 닉네임·아이디와 겹치면 안 됨
+//
+// 겹치지 않게 고르는 방법:
+//   1) 꾸밈말 30 × 이름 30 = 900개 조합을 한 번 섞어 둔 순서(항상 같은 순서)로, 아직 안 쓴 것부터 차례로 쓴다.
+//   2) 900개를 다 쓰면 같은 순서로 다시 돌며 번호를 붙인다: 봇_졸린두부2, 봇_졸린두부3 …
+//   taken 에는 내 계정 목록의 닉네임 + 서버가 "이미 있음"(409)이라고 한 닉네임을 넣는다 → 서버에 있는 이름도 다시 안 고름.
 const ADJ = ['친절한', '졸린', '용감한', '수상한', '배고픈', '느긋한', '엉뚱한', '까칠한', '해맑은', '소심한', '우아한', '당당한', '말많은', '눈치빠른', '부지런한',
   '게으른', '신난', '심각한', '야무진', '허당', '전설의', '떠돌이', '잠꾸러기', '뚝딱', '번개', '조용한', '시끄러운', '뻔뻔한', '착한', '쿨한'];
 const NOUN = ['금자씨', '두부', '고양이', '너구리', '감자', '호떡', '펭귄', '판다', '수달', '다람쥐', '만두', '떡볶이', '도깨비', '마법사', '기사', '해적', '농부', '탐정',
   '요리사', '시인', '곰돌이', '병아리', '거북이', '참새', '여우', '오리', '복어', '문어', '부엉이', '카드꾼'];
 const OK = /^[A-Za-z0-9_가-힣]{2,12}$/;
 
-// rng() → [0,1). taken: 이미 쓴 닉네임(소문자 비교). 겹치면 숫자를 붙인다.
-function makeNick(rng = Math.random, taken = new Set()) {
-  for (let i = 0; i < 400; i++) {
-    const a = ADJ[Math.floor(rng() * ADJ.length)], n = NOUN[Math.floor(rng() * NOUN.length)];
-    let nick = `봇_${a}${n}`;
-    if (i >= 200) nick = nick.slice(0, 10) + String(Math.floor(rng() * 90) + 10);
-    if (OK.test(nick) && !taken.has(nick.toLowerCase())) return nick;
+// 900개 조합의 고정된 순서 (시드 고정 섞기 → 앞쪽 이름들이 비슷하게 몰리지 않게)
+const ORDER = (() => {
+  const all = []; for (const a of ADJ) for (const n of NOUN) all.push(`봇_${a}${n}`);
+  let s = 20261201; const rnd = () => ((s = (Math.imul(s, 1103515245) + 12345) >>> 0) / 4294967296);
+  for (let i = all.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [all[i], all[j]] = [all[j], all[i]]; }
+  return all;
+})();
+
+// taken: 이미 쓴 닉네임 (Set, 소문자 비교). 반환: 안 쓴 첫 닉네임
+function makeNick(_rng, taken = new Set()) {
+  const has = n => taken.has(n.toLowerCase());
+  for (const n of ORDER) if (!has(n)) return n;
+  for (let k = 2; k < 100000; k++) for (const base of ORDER) {
+    const n = base + k; if (OK.test(n) && !has(n)) return n;                     // 가장 긴 이름도 9자라 숫자 3자리까지 12자 안
   }
   return `봇_${Date.now().toString(36).slice(-6)}`;
 }
-module.exports = { makeNick, ADJ, NOUN, OK };
+module.exports = { makeNick, ADJ, NOUN, OK, ORDER };
