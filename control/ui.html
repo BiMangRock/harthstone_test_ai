@@ -190,7 +190,9 @@ dialog{border:1px solid var(--line);border-radius:14px;background:var(--bg);colo
     <div class="card">
       <h2>덱 · 카드</h2>
       <div class="row"><input type="number" id="oRounds" value="6" min="1" max="20"><button data-run="deckOpt" data-p='{"rounds":"#oRounds"}'>추천 덱 최적화 (라운드)</button><span class="hint">결과: decks\opt_ui.json</span></div>
-      <div class="row"><input type="number" id="cvGames" value="5000" min="500" max="50000" step="500" style="width:100px"><button data-run="cardValues" data-p='{"games":"#cvGames"}'>카드 가치표 다시 만들기 (판)</button></div>
+      <div class="row"><input type="number" id="cvGames" value="5000" min="500" max="100000" step="500" style="width:100px"><button data-run="cardValues" data-p='{"games":"#cvGames"}'>카드 가치표 + 시너지 표 다시 만들기 (판)</button><span class="hint">시너지(두 장 조합)는 5만 판 이상 권장 (CPU 8개 기준 15분 안팎)</span></div>
+      <div class="row"><input type="number" id="mlPairs" value="400" min="50" max="5000" step="50" style="width:100px"><button data-run="mulligan" data-p='{"pairs":"#mlPairs"}'>멀리건 방식 비교 (쌍)</button><span class="hint">가장 좋은 방식이 봇의 기본 멀리건이 됨 (data\mulligan.json)</span></div>
+      <div class="row"><input type="number" id="hpGames" value="60" min="10" max="1000"><button data-run="heroPower" data-p='{"games":"#hpGames"}'>추천 덱 영웅 능력 비교 (판씩)</button><span class="hint">봇은 덱을 다시 짤 때마다 자기 덱으로 알아서 고름</span></div>
     </div>
     <div class="card">
       <h2>돈 버는 전략 강화학습 <span class="hint">서버 필요 없음 · 학습 결과는 성격 「🧠 학습형」 봇이 씀</span></h2>

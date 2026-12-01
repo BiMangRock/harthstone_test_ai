@@ -2,7 +2,7 @@
 // 평가 상대 묶음 (gauntlet). 덱 하나를 여러 상대와 비율대로 붙여 '종합 승률'을 낸다.
 // 한 상대만 보고 덱을 고르면 그 상대에게만 강한 덱이 나오므로 항상 여러 상대를 섞는다.
 //
-// 항목: { opp: '봇 이름(+c치트수)', deck: null(판마다 무작위 덱) | 이름 배열(고정 덱), weight, label }
+// 항목: { opp: '봇 이름(+c치트수)', deck: null(판마다 무작위 덱) | 이름 배열(고정 덱), hp: 상대 영웅 능력(없으면 무작위), weight, label }
 // 판 수는 weight 비율로 나눈다. 항목마다 시드가 달라서 서로 다른 판이 된다.
 const { Pool } = require('./parallel.js');
 const { pct, fmtCI } = require('./duel_deck.js');
@@ -13,7 +13,7 @@ const PILOT = 'rl_dqn_best';
 const width = t => [...String(t)].reduce((w, ch) => w + (/[\u1100-\u11ff\u3000-\u9fff\uac00-\ud7a3\uff00-\uffef]/.test(ch) ? 2 : 1), 0);
 const padW = (t, n) => String(t) + ' '.repeat(Math.max(0, n - width(t)));   // 덱을 실제로 둘 봇
 
-// 기본 상대 묶음. 나중에 다른 봇들이 실제로 쓰는 덱(메타 덱)을 항목으로 추가하면 된다.
+// 기본 상대 묶음. 다른 봇들이 실제로 쓰는 덱(메타 덱)은 withMeta() 로 덧붙인다 (sim\meta.js).
 const PRESETS = {
   default: [
     { label: 'DQN·무작위덱',     opp: 'rl_dqn_best',       deck: null, weight: 0.35 },
@@ -48,16 +48,18 @@ class Gauntlet {
   close() { if (this.ownPool) this.pool.close(); }
 
   // 덱 하나의 종합 승률. 반환: { rate, se, ci:[하한,상한], per:[항목별] }
-  async evaluate(deck, games, { seed = 1 } = {}) {
+  // extra: { hpA, mullA } 처럼 내 쪽 설정을 그대로 넘긴다
+  async evaluate(deck, games, { seed = 1, ...extra } = {}) {
     const alloc = allocate(this.entries, games);
-    const per = await Promise.all(this.entries.map((e, i) => alloc[i] ? this.pool.duel(this.pilot, e.opp, alloc[i], { deckA: deck, deckB: e.deck, seed: entrySeed(seed, i) }) : null));
+    const per = await Promise.all(this.entries.map((e, i) => alloc[i] ? this.pool.duel(this.pilot, e.opp, alloc[i], { ...extra, deckA: deck, deckB: e.deck, hpB: e.hp, seed: entrySeed(seed, i) }) : null));
     return combine(this.entries, per, p => p.rate, p => { const n = p.win + p.lose + p.draws; return n ? Math.sqrt(p.rate * (1 - p.rate) / n) : NaN; });
   }
 
   // 두 덱 쌍 비교 (같은 판에서 X 와 Y). 반환: { diff, se, z, rateX, rateY, per }  diff>0 이면 X 가 좋음
-  async compare(deckX, deckY, games, { seed = 1 } = {}) {
+  //  extra: { hpX, hpY, mullX, mullY, hpA, mullA } — 같은 덱으로 영웅 능력·멀리건만 바꿔 비교할 때도 쓴다
+  async compare(deckX, deckY, games, { seed = 1, ...extra } = {}) {
     const alloc = allocate(this.entries, games);
-    const per = await Promise.all(this.entries.map((e, i) => alloc[i] ? this.pool.paired(this.pilot, e.opp, deckX, deckY, alloc[i], { deckB: e.deck, seed: entrySeed(seed, i) }) : null));
+    const per = await Promise.all(this.entries.map((e, i) => alloc[i] ? this.pool.paired(this.pilot, e.opp, deckX, deckY, alloc[i], { ...extra, deckB: e.deck, hpB: e.hp, seed: entrySeed(seed, i) }) : null));
     const c = combine(this.entries, per, p => p.diff, p => p.se);
     const tw = this.entries.reduce((s, e, i) => s + (per[i] && per[i].n ? e.weight : 0), 0);
     const wavg = f => this.entries.reduce((s, e, i) => s + (per[i] && per[i].n ? e.weight * f(per[i]) : 0), 0) / tw;
@@ -94,4 +96,13 @@ function reportCompare(c, nameX = 'X', nameY = 'Y') {
   return lines.join('\n');
 }
 
-module.exports = { Gauntlet, PRESETS, PILOT, allocate, report, reportCompare };
+// 기본 묶음에 메타 덱(다른 봇들이 지금 쓰는 덱)을 덧붙인 항목. share = 메타 덱 전체가 차지할 비중
+function withMeta(base, metaDecks, { share = 0.3, pilot = PILOT } = {}) {
+  const b = typeof base === 'string' ? PRESETS[base] : base;
+  if (!metaDecks || !metaDecks.length) return b;
+  const tw = b.reduce((s, e) => s + e.weight, 0);
+  return [...b.map(e => ({ ...e, weight: e.weight / tw * (1 - share) })),
+    ...metaDecks.map(m => ({ label: `메타·${m.name}`.slice(0, 16), opp: pilot, deck: m.deck, hp: m.heroPower || undefined, weight: share / metaDecks.length }))];
+}
+
+module.exports = { Gauntlet, PRESETS, PILOT, allocate, report, reportCompare, withMeta };

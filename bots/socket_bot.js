@@ -4,6 +4,8 @@
 //     상점(분해·제작·팩) / 덱 최적화 후 저장 / 유저 대전(웹소켓) / AI 대전 · 배팅(화면과 같은 방식)
 //   행동 사이에 사람처럼 생각하는 시간(speed)을 둔다. 409(다른 곳에서 먼저 저장)는 다시 불러와 이어서 한다.
 const { Api } = require('./api.js');
+const Meta = require('../sim/meta.js');
+const HP = require('../sim/hero_power.js');
 const { getBot } = require('../sim/env.js');
 const B = require('../sim/brain.js');
 const R = require('../sim/rules.js');
@@ -38,7 +40,7 @@ class SocketBot {
     this.state = state;
     if (!this.metrics) return;
     const s = this.st || {};
-    this.metrics.bot(this.name, { kind: 'socket', username: this.account.username, order: B.orderLabel(this.order), fallbacks: this.fallbackActs || 0, persona: B.PERSONAS[this.persona] ? `${B.PERSONAS[this.persona].icon} ${B.PERSONAS[this.persona].label}` : this.persona, state, gold: s.gold, dust: s.dust,
+    this.metrics.bot(this.name, { kind: 'socket', username: this.account.username, heroPower: s.heroPower ? HP.info(s.heroPower) : '', order: B.orderLabel(this.order), fallbacks: this.fallbackActs || 0, persona: B.PERSONAS[this.persona] ? `${B.PERSONAS[this.persona].icon} ${B.PERSONAS[this.persona].label}` : this.persona, state, gold: s.gold, dust: s.dust,
       games: s.games, wins: s.wins, packs: s.packs, cards: s.collection ? s.collection.size() : 0, ...extra });
   }
 
@@ -60,7 +62,7 @@ class SocketBot {
     const p = await this.api.progress(), sh = await this.api.shop();
     const st = this.st || B.newState({ rng: Math.random });
     if (!this.st) { const saved = loadBotState(this.account.username);
-      if (saved && saved.stats) { for (const k of ['games', 'wins', 'packs', 'crafted', 'newCards', 'gamesSinceOpt']) if (Number.isFinite(saved.stats[k])) st[k] = saved.stats[k]; st.everOptimized = !!saved.stats.everOptimized; st.log = Array.isArray(saved.log) ? saved.log : []; this.prevGames = st.games; } }
+      if (saved && saved.stats) { for (const k of ['games', 'wins', 'packs', 'crafted', 'newCards', 'gamesSinceOpt']) if (Number.isFinite(saved.stats[k])) st[k] = saved.stats[k]; st.everOptimized = !!saved.stats.everOptimized; st.heroPower = saved.stats.heroPower || null; st.log = Array.isArray(saved.log) ? saved.log : []; this.prevGames = st.games; } }
     const w = s.data.wallet;
     st.gold = w.gold; st.wallet = { ...w };
     st.collection = D.Collection.fromJSON(s.data.collection || {});
@@ -70,6 +72,7 @@ class SocketBot {
     if (sh.ok && sh.data.pity) st.pity = { sinceEpic: sh.data.pity.sinceEpic, sinceLegend: sh.data.pity.sinceLegend };
     st.order = this.order || null;
     this.st = st;
+    Meta.record(this.account.username, { name: this.name, deck: st.deck, heroPower: st.heroPower });
   }
   async connectWs() {
     const onMsg = m => {
@@ -117,7 +120,7 @@ class SocketBot {
     try {
       if (a.type === 'shop') await this.doShop(a.advice);
       else if (a.type === 'optimize') await this.doOptimize(a.opt);
-      else if (a.type === 'odds') { this.status('thinking'); this.st.odds = await this.planner.odds(this.st.deck); this.st.oddsKey = D.deckKey(this.st.deck); }
+      else if (a.type === 'odds') { this.status('thinking'); this.st.odds = await this.planner.odds(this.st.deck, this.st.heroPower); this.st.oddsKey = D.deckKey(this.st.deck); }
       else if (a.type === 'rest') await this.doRest(a.ms);
       else if (a.type === 'pvp') await this.doPvp();
       else if (a.type === 'bet') await this.doLocal('bet', a);
@@ -166,12 +169,14 @@ class SocketBot {
   }
   async doOptimize(extra) {
     this.status('thinking', { last: `덱 최적화 대기 (${this.planner.waiting}명 앞)` });
-    const r = await this.planner.optimize(this.st.deck, this.st.collection, extra);
+    const r = await this.planner.optimize(this.st.deck, this.st.collection, extra, { self: this.account.username, heroPower: this.st.heroPower });
     if (r.changed) {
       const s = await this.api.putDeck(r.deck);
-      if (s.ok) { r.notes.forEach(n => this.ev('deck', n)); B.afterOptimize(this.st, r.deck); this.st.odds = null; }
+      if (s.ok) { r.notes.forEach(n => this.ev('deck', n)); B.afterOptimize(this.st, r.deck, r.heroPower); this.st.odds = null; }
       else { this.ev('deck', `덱 저장 거부 ${s.status}: ${s.data.error || ''}`); B.afterOptimize(this.st, this.st.deck); await this.load(); }
-    } else { B.afterOptimize(this.st, this.st.deck); this.ev('deck', '덱 점검: 지금 덱 유지'); }
+    } else { B.afterOptimize(this.st, this.st.deck, r.heroPower); this.ev('deck', '덱 점검: 지금 덱 유지' + (r.hpChanged ? ' · ' + r.notes[r.notes.length - 1] : '')); }
+    if (r.hpChanged) this.st.odds = null;                                             // 영웅 능력이 바뀌면 배팅 승률도 다시
+    Meta.record(this.account.username, { name: this.name, deck: this.st.deck, heroPower: this.st.heroPower });
   }
 
   // ---------- AI 대전 · 배팅 (화면과 같은 순서로 지갑 저장) ----------
@@ -189,7 +194,7 @@ class SocketBot {
       if (this.metrics) this.metrics.econ.goldBet += plan.bet;
     }
     this.status(kind, { last: kind === 'bet' ? `${plan.ai === 'hard' ? '상급' : '중급2'} 배팅 ${plan.bet}G ${plan.tier}%` : 'AI 대전 (중급2)' });
-    const g = await playLocal({ pilot: this.pilotName, ai: kind === 'bet' && plan.ai === 'hard' ? 'rl_dqn_best' : this.ai, deck: this.st.deck, mods, cheatIds, speed: this.speed, stop: () => !this.running });
+    const g = await playLocal({ heroPower: this.st.heroPower, pilot: this.pilotName, ai: kind === 'bet' && plan.ai === 'hard' ? 'rl_dqn_best' : this.ai, deck: this.st.deck, mods, cheatIds, speed: this.speed, stop: () => !this.running });
     if (!g) return;
     const cur = { ...(this.api.wallet || w) };
     let pay = 0, next = { ...cur };
@@ -224,7 +229,7 @@ class SocketBot {
     if (!this.st) return;
     const s = this.st;
     saveBotState(this.account.username, { persona: this.persona, cookie: this.api.cookie, at: new Date().toISOString(),
-      stats: { everOptimized: !!s.everOptimized, games: s.games, wins: s.wins, packs: s.packs, crafted: s.crafted, newCards: s.newCards, gamesSinceOpt: s.gamesSinceOpt, gold: s.gold, cards: s.collection ? s.collection.size() : 0 },
+      stats: { everOptimized: !!s.everOptimized, heroPower: s.heroPower || null, games: s.games, wins: s.wins, packs: s.packs, crafted: s.crafted, newCards: s.newCards, gamesSinceOpt: s.gamesSinceOpt, gold: s.gold, cards: s.collection ? s.collection.size() : 0 },
       log: (s.log || []).slice(-60) });
   }
   // 유저 대전 추적: 봇마다 처음 2판은 매 턴 받은 화면·보낸 행동·서버 응답을 out\pvp_trace.log 에 한 줄씩
@@ -238,7 +243,7 @@ class SocketBot {
     if (!resume) {
       this.status('queue', { last: '상대 찾는 중' });
       this.last = null;
-      const q = await this.api.queue(this.pvpMode);
+      const q = await this.api.queue(this.pvpMode, this.st.heroPower || undefined);   // 이 덱에 고른 영웅 능력 ('random' 이면 서버가 무작위)
       if (!q.ok) { this.ev('pvp', `대기열 거부: ${q.data.error || q.status}`); return this.doLocal('ai', {}); }
       const t0 = Date.now();
       while (this.running && !this.liveMatch()) {
@@ -266,7 +271,7 @@ class SocketBot {
         if (sig !== lastSeen) { lastSeen = sig; this.trace('받음 ' + sig + ' 합법 ' + (m.view && m.view.legal || []).map(l => l.type).join(',')); } }
       if (m.phase === 'mulligan' && !m.mulligan.done && !mullDone) {
         mullDone = true; await sleep((m.introMs || 0) + think(this.speed, { legal: [] }));
-        const ids = chooseMulligan(m.view.me.hand, m.mulligan.startIds || []);
+        const ids = chooseMulligan(m.view.me.hand, m.mulligan.startIds || [], { first: m.turnSeat === m.seat });
         const mr = await this.api.mulligan(matchId, ids); this.trace(`멀리건 ${JSON.stringify(ids)} → ${mr.status} ${mr.ok ? '' : mr.data.error || ''}`);
       } else if (m.phase === 'play' && m.turnSeat === m.seat && m.seq !== acted && (m.view.legal || []).length) {
         acted = m.seq;

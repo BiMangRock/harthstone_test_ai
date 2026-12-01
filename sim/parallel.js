@@ -66,9 +66,10 @@ class Pool {
   async cardStats(A, B, games, opts = {}, onPart) {
     let done = 0;
     const parts = await Promise.all(this._split(games, opts).map(o => this._run('cards', [A, B, o.n, o]).then(p => { done += o.n; if (onPart) onPart(done, games); return p; })));
-    const tally = {}; let n = 0;
-    for (const p of parts) { n += p.n; for (const [k, [g, w]] of Object.entries(p.tally)) { const t = tally[k] || (tally[k] = [0, 0]); t[0] += g; t[1] += w; } }
-    return { n, tally };
+    const tally = {}, pairs = opts.pairs ? {} : null; let n = 0;
+    const acc = (dst, src) => { for (const [k, [g, w]] of Object.entries(src)) { const t = dst[k] || (dst[k] = [0, 0]); t[0] += g; t[1] += w; } };
+    for (const p of parts) { n += p.n; acc(tally, p.tally); if (pairs && p.pairs) acc(pairs, p.pairs); }
+    return pairs ? { n, tally, pairs } : { n, tally };
   }
   close() { for (const w of this.workers) w.terminate(); }
 }

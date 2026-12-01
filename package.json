@@ -6,7 +6,8 @@
   "scripts": {
     "check": "node tests/check_stage1.js 120 && node tests/check_stage2.js && node tests/check_bots.js",
     "dashboard": "node demo/runner.js",
-    "economy": "node sim/economy_sim.js"
+    "economy": "node sim/economy_sim.js",
+    "check:gate": "node tests/check_gate.js"
   },
   "dependencies": {
     "ws": "^8.18.0"
@@ -14,5 +15,7 @@
   "optionalDependencies": {
     "playwright": "^1.48.0"
   },
-  "engines": { "node": ">=20" }
+  "engines": {
+    "node": ">=20"
+  }
 }

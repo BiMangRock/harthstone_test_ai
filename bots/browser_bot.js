@@ -10,6 +10,8 @@ const R = require('../sim/rules.js');
 const D = require('../sim/deck_rules.js');
 const { getBot } = require('../sim/env.js');
 const { think, chooseMulligan, sleep, safeDecide } = require('./local_game.js');
+const Meta = require('../sim/meta.js');
+const HP = require('../sim/hero_power.js');
 
 const SEL = {   // 게임 화면(index.html · ui.js) 기준. 화면이 바뀌면 여기만 고친다
   endTurn: '#endTurnBtn', hand: '#hand .card:not(.draw-ghost)', myZone: '#playerZone', oppZone: '#aiZone', myHero: '#playerHero', oppHero: '#aiHero',
@@ -90,7 +92,7 @@ class BrowserBot {
   status(state, extra = {}) {
     if (state !== 'manual' && state !== 'paused') this.state = state;
     if (!this.metrics) return; const s = this.st;
-    this.metrics.bot(this.name, { kind: 'browser', username: this.account.username, manual: this.manual, order: B.orderLabel(this.order), persona: B.PERSONAS[this.persona] ? `${B.PERSONAS[this.persona].icon} ${B.PERSONAS[this.persona].label}` : this.persona, state, gold: s.gold, dust: s.dust, games: s.games, wins: s.wins, packs: s.packs,
+    this.metrics.bot(this.name, { kind: 'browser', username: this.account.username, heroPower: s.heroPower ? HP.info(s.heroPower) : '', manual: this.manual, order: B.orderLabel(this.order), persona: B.PERSONAS[this.persona] ? `${B.PERSONAS[this.persona].icon} ${B.PERSONAS[this.persona].label}` : this.persona, state, gold: s.gold, dust: s.dust, games: s.games, wins: s.wins, packs: s.packs,
       cards: s.collection ? s.collection.size() : 0, clicks: this.clicks, fallbacks: this.fallbacks, ...extra });
   }
   // ---------- 마우스 ----------
@@ -199,7 +201,7 @@ class BrowserBot {
     try {
       if (a.type === 'shop') await this.doShop(a.advice);
       else if (a.type === 'optimize') await this.doOptimize(a.opt);
-      else if (a.type === 'odds') { this.status('thinking'); this.st.odds = await this.planner.odds(this.st.deck); this.st.oddsKey = D.deckKey(this.st.deck); }
+      else if (a.type === 'odds') { this.status('thinking'); this.st.odds = await this.planner.odds(this.st.deck, this.st.heroPower); this.st.oddsKey = D.deckKey(this.st.deck); }
       else if (a.type === 'rest') { const o = this.order; this.status('idle', { last: '💤 쉬는 중 (지시)' }); const t = Date.now(); while (this.running && Date.now() - t < a.ms && this.order === o) await sleep(500); }
       else if (a.type === 'pvp') await this.doPvp();
       else await this.doAi(a.type === 'bet' ? a : null);
@@ -243,13 +245,19 @@ class BrowserBot {
   }
   async doOptimize(extra) {
     this.status('thinking', { last: '덱 최적화' });
-    const r = await this.planner.optimize(this.st.deck, this.st.collection, extra);
+    const r = await this.planner.optimize(this.st.deck, this.st.collection, extra, { self: this.account.username, heroPower: this.st.heroPower });
     if (r.changed) {
       const s = await this.js(`fetch('/api/deck', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deck: ${JSON.stringify(r.deck)} }) }).then(x => x.status)`);
-      if (s === 200) { r.notes.forEach(n => this.ev('deck', n)); B.afterOptimize(this.st, r.deck); this.st.odds = null; await this.page.reload(); await this.ready(); }
+      if (s === 200) { r.notes.forEach(n => this.ev('deck', n)); B.afterOptimize(this.st, r.deck, r.heroPower); this.st.odds = null; await this.page.reload(); await this.ready(); }
       else { this.ev('deck', `덱 저장 거부 ${s}`); B.afterOptimize(this.st, this.st.deck); }
-    } else { B.afterOptimize(this.st, this.st.deck); this.ev('deck', '덱 점검: 지금 덱 유지'); }
+    } else { B.afterOptimize(this.st, this.st.deck, r.heroPower); this.ev('deck', '덱 점검: 지금 덱 유지' + (r.hpChanged ? ' · ' + r.notes[r.notes.length - 1] : '')); }
+    if (r.hpChanged) this.st.odds = null;
+    await this.applyHeroPower();
+    Meta.record(this.account.username, { name: this.name, deck: this.st.deck, heroPower: this.st.heroPower });
   }
+
+  // 화면의 영웅 능력 선택(이 기기 저장)을 이 덱에 고른 것으로. 'random' 도 화면이 아는 값
+  applyHeroPower() { const h = this.st.heroPower; return h ? this.js(`(() => { try { HeroPowerPref.set(${JSON.stringify(h)}); } catch (_) {} })()`).catch(() => {}) : Promise.resolve(); }
 
   // ---------- AI 대전 · 배팅 ----------
   async doAi(bet) {
@@ -336,7 +344,7 @@ class BrowserBot {
   async doMulligan(b) {
     await sleep(think(this.speed, { legal: [] }));
     const start = await this.js(`(() => [...document.querySelectorAll('#mulliganGrid .mull-card')].map(e => +e.dataset.mid))()`).catch(() => []);
-    const ids = chooseMulligan(b.view.me.hand, start);
+    const ids = chooseMulligan(b.view.me.hand, start, { first: !(b.view.me.hand || []).some(c => /동전/.test(c.name || '')) });
     for (const id of ids) await this.click(SEL.mullCard(id));
     await sleep(400);
     if (!(await this.click(SEL.mullOk))) await this.fallback('멀리건 확정', `document.getElementById('mulliganOk').click()`);

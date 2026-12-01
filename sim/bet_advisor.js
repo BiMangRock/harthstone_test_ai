@@ -40,15 +40,15 @@ const wilsonLo = (st, z = 1) => { const m = st.win + st.lose + st.draws, p = st.
 // 내 봇 + 내 덱으로 중급2(rule2)+치트, 상급(rl_dqn_best)+치트 상대 승률. pool: parallel.Pool
 //  p 는 '보수적인' 값: 윌슨 하한(z=1). 판 수가 적으면 운 좋게 높게 나온 승률을 믿고 크게 걸지 않게.
 //  상급은 치트 1·4·10개만 재고 나머지는 이어서 채운다 (11~20개는 승률표 모양으로 줄여 감)
-async function estimateOdds(pool, { pilot = 'rl_dqn_best', deck, ai = 'rule2', games = 120, seed = 99, z = 1, hard = true } = {}) {
+async function estimateOdds(pool, { pilot = 'rl_dqn_best', deck, ai = 'rule2', games = 120, seed = 99, z = 1, hard = true, hpA } = {}) {
   const out = {};
   const jobs = R.ECON.BET_TIERS.map(async t => {
     const n = R.cheatCount(t), opp = n ? `${ai}+c${n}` : ai;
-    const st = await pool.duel(pilot, opp, games, { deckA: deck, seed: seed + t });
+    const st = await pool.duel(pilot, opp, games, { deckA: deck, hpA, seed: seed + t });
     out[t] = wilsonLo(st, z); if (t === R.ECON.BET_TIERS[0]) out.raw = st.rate;      // raw: 덱 강도 추정용 (보정 안 한 승률)
   });
   const H = {};
-  if (hard) for (const n of [1, 4, 10]) jobs.push(pool.duel(pilot, `rl_dqn_best+c${n}`, games, { deckA: deck, seed: seed + 5000 + n }).then(st => { H[n] = wilsonLo(st, z); }));
+  if (hard) for (const n of [1, 4, 10]) jobs.push(pool.duel(pilot, `rl_dqn_best+c${n}`, games, { deckA: deck, hpA, seed: seed + 5000 + n }).then(st => { H[n] = wilsonLo(st, z); }));
   await Promise.all(jobs);
   if (hard) {
     const OT = require('./odds_table.js'), shape = n => OT.winProb(0.6, 'hard', n);

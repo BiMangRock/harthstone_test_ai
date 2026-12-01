@@ -180,6 +180,6 @@ function afterGame(state, kind, result, goldDelta) {
 function gotCards(state, names) {
   for (const n of names) { const had = state.collection.count(n); state.collection.add(n, 1); if (had < D.COPIES) state.newCards++; }
 }
-function afterOptimize(state, deck) { state.deck = deck; state.newCards = 0; state.gamesSinceOpt = 0; state.everOptimized = true; }
+function afterOptimize(state, deck, heroPower) { state.deck = deck; state.newCards = 0; state.gamesSinceOpt = 0; state.everOptimized = true; if (heroPower) state.heroPower = heroPower; }
 
 module.exports = { PERSONAS, PERSONA_IDS, ORDERS, normOrder, orderLabel, afterStep, starterCollection, newState, next, nextAuto, note, afterGame, gotCards, afterOptimize };

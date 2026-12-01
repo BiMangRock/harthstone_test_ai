@@ -40,7 +40,9 @@ const JOBS = {
   deckOpt:     (p) => ({ title: `덱 최적화 (추천 덱, ${int(p.rounds, 1, 20, 6)}라운드)`, args: ['sim/deck_opt.js', 'default', `--rounds=${int(p.rounds, 1, 20, 6)}`, '--out=decks/opt_ui.json'] }),
   oddsTable:   (p) => ({ title: `승률표 다시 재기 (치트 수별, ${int(p.games, 20, 400, 60)}판)`, args: ['sim/odds_table.js', `--games=${int(p.games, 20, 400, 60)}`] }),
   econRl:      (p) => ({ title: `돈 버는 전략 강화학습 (${int(p.episodes, 1000, 1000000, 200000)}판)`, args: ['sim/econ_rl.js', `--episodes=${int(p.episodes, 1000, 1000000, 200000)}`] }),
-  cardValues:  (p) => ({ title: `카드 가치표 다시 만들기 (${int(p.games, 500, 50000, 5000)}판)`, args: ['sim/card_values.js', `--games=${int(p.games, 500, 50000, 5000)}`] }),
+  cardValues:  (p) => ({ title: `카드 가치표 + 시너지 표 다시 만들기 (${int(p.games, 500, 100000, 5000)}판)`, args: ['sim/card_values.js', `--games=${int(p.games, 500, 100000, 5000)}`] }),
+  mulligan:    (p) => ({ title: `멀리건 방식 비교 (${int(p.pairs, 50, 5000, 400)}쌍)`, args: ['sim/mulligan.js', `--pairs=${int(p.pairs, 50, 5000, 400)}`, '--gauntlet=fast'] }),
+  heroPower:   (p) => ({ title: `추천 덱 영웅 능력 비교 (${int(p.games, 10, 1000, 60)}판씩)`, args: ['sim/hero_power.js', 'default', `--games=${int(p.games, 10, 1000, 60)}`] }),
   demo:        (p, c) => {
     const names = (Array.isArray(p.accounts) ? p.accounts : []).filter(u => /^[\w가-힣-]{1,32}$/.test(u));
     const auto = !!p.auto, sock = names.length && !auto ? names.length : int(p.socket, 0, 200, 6);

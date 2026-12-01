@@ -1,5 +1,6 @@
 'use strict';
-// 2단계 검증 (빠른 것만): 팩 확률 · 배팅 수학 · 상점 판단 · 가치표 덱 · 두뇌
+// 2단계 검증 (빠른 것만): 팩 확률 · 배팅 수학 · 상점 판단 · 가치표 덱 · 두뇌 · 지시 · 덱 개선(멀리건·영웅 능력·메타·시너지)
+process.env.META_DECKS = require('node:path').join(require('node:os').tmpdir(), `meta_${process.pid}.json`);
 const R = require('../sim/rules.js');
 const D = require('../sim/deck_rules.js');
 const CV = require('../sim/card_values.js');
@@ -81,5 +82,32 @@ console.log('6) 지시');
   s4.order = B.normOrder({ type: 'money' }); a = B.next(s4, 'saver'); ok(['optimize', 'odds', 'shop', 'ai', 'pvp', 'bet'].includes(a.type), `최적으로 돈 모으기 → 학습형 판단 (${a.type})`);
   ok(B.orderLabel(B.normOrder({ type: 'packs', n: 3, mode: 'once' })) === '🃏 팩 3개 사기 · 한 번', B.orderLabel(B.normOrder({ type: 'packs', n: 3, mode: 'once' }))); }
 
-console.log(fail ? `\n실패 ${fail}개` : '\n모두 통과');
-process.exit(fail ? 1 : 0);
+console.log('7) 덱 개선');
+const asyncPart = (async () => {
+  const M = require('../sim/mulligan.js'), Meta = require('../sim/meta.js'), G = require('../sim/gauntlet.js'), HP = require('../sim/hero_power.js'), DD = require('../sim/duel_deck.js');
+  const hand = [{ id: 1, name: 'a', cost: 1 }, { id: 2, name: 'b', cost: 3 }, { id: 3, name: 'c', cost: 4 }, { id: 4, name: 'd', cost: 6 }, { id: 5, name: '동전', cost: 0 }];
+  ok(JSON.stringify(M.choose('basic', hand, [1, 2, 3, 4])) === '[4]', '멀리건 basic: 5코 이상만');
+  ok(JSON.stringify(M.choose('curve', hand.slice(0, 4), [1, 2, 3, 4], { first: true })) === '[4]', '멀리건 curve(선공): 1·3·4코 곡선이면 남기고 6코만 바꿈');
+  ok(JSON.stringify(M.choose('curve', [hand[1], hand[2], hand[3]], [2, 3, 4], { first: true })) === '[2,3,4]', '멀리건 curve(선공): 2코 이하가 없으면 3코 이상 다 바꿈');
+  ok(!M.choose('value', hand, [1, 2, 3, 4, 5]).includes(5), '동전은 안 바꿈');
+  ok(M.POLICIES.includes(M.defaultPolicy()), `기본 멀리건: ${M.defaultPolicy()}`);
+  const g1 = DD.duel('rule2', 'rule2', 6, { seed: 3, mullA: 'curve', hpA: 'armorUp' }); ok(g1.errors === 0 && g1.win + g1.lose + g1.draws + g1.stalled === 6, '멀리건·영웅 능력 고정으로 판이 돌아감');
+  const st = DD.cardStats('rule2', 'rule2', 4, { seed: 1, pairs: true }); const pt = CV.buildPairs(st.pairs, st.tally, st.n);
+  ok(Object.keys(st.pairs).length > 1000 && pt.total === Object.keys(st.pairs).length, `두 장 조합 세기 (${pt.total}개 조합)`);
+  const deck = E.defaultDeckList(), col = D.Collection.all(), names = col.names().filter(n => !deck.includes(n));
+  const fake = { pairs: { [[names[3], names[7]].sort().join('|')]: 0.08 } };
+  const c = Opt.candidates(deck, col, CV.load(), { ...Opt.DEFAULTS, pairs: fake }, mulberry32(1), new Set()), pc = c.find(x => x.pair);
+  ok(pc && !D.checkDeck(Opt.swapAt(deck, pc.out, pc.in), col), `시너지 큰 두 장 조합 후보 → 규칙에 맞는 덱 (${pc && pc.in.join(' + ')})`);
+  Meta.record('u1', { name: '봇A', deck }); Meta.record('u2', { name: '봇B', deck }); Meta.record('u3', { name: '봇C', deck: Opt.swapAt(deck, c[0].out, c[0].in), heroPower: 'fireblast' });
+  const mp = Meta.pick({ self: 'u3' }); ok(mp.length === 1 && ['봇A', '봇B'].includes(mp[0].name), `메타 덱: 내 것 빼고 같은 덱은 하나만 (${mp.map(m => m.name)})`);
+  const ents = G.withMeta('default', Meta.pick({})); ok(Math.abs(ents.reduce((s, e) => s + e.weight, 0) - 1) < 1e-9 && ents.filter(e => e.deck).length === 2, `평가 상대에 메타 덱 ${ents.filter(e => e.deck).length}개 · 비중 합 1`);
+  const scr = new G.Gauntlet('fast', { pilot: 'rule2', workers: 2 });
+  const h = await HP.choose(deck, { screen: scr, confirm: scr, games: 4, pairs: 4 }); scr.close();
+  ok(h.rows.length === HP.IDS.length && (h.heroPower === 'random' || HP.IDS.includes(h.heroPower)), `영웅 능력 고르기: 13개 다 둬 봄 → ${h.note}`);
+  require('node:fs').rmSync(process.env.META_DECKS, { force: true });
+})();
+
+asyncPart.catch(e => { console.log('  실패 ' + e.stack); fail++; }).then(() => {
+  console.log(fail ? `\n실패 ${fail}개` : '\n모두 통과');
+  process.exit(fail ? 1 : 0);
+});

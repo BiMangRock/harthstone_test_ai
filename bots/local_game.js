@@ -14,9 +14,10 @@ function think(speed, view, rng = Math.random) {
   const busy = (view.legal || []).length > 6 ? 1.4 : 1;                        // 할 수 있는 게 많으면 조금 더 고민
   return Math.round((lo + (hi - lo) * rng() * rng()) * busy);
 }
-// 멀리건: 시작 손패에서 비용 5 이상(동전 제외)을 바꾼다
-function chooseMulligan(hand, startIds) {
-  return hand.filter(c => startIds.includes(c.id) && (c.cost || 0) >= 5 && !/동전/.test(c.name || '')).map(c => c.id);
+// 멀리건: sim\mulligan.js 의 기본 방식 (data\mulligan.json 에서 시뮬레이션으로 고른 것, 없으면 curve)
+function chooseMulligan(hand, startIds, ctx = {}) {
+  const M = require('../sim/mulligan.js');
+  return M.choose(ctx.policy || M.defaultPolicy(), hand, startIds, ctx);
 }
 // 퀘스트 기록 (ui.js QStats 와 같은 항목)
 function newStats() { return { games: 1, wins: 0, spells: 0, minions: 0, attacks: 0, face: 0, powers: 0, big: 0, pvp: 0, adv: 0, cheatWins: 0 }; }
@@ -26,11 +27,13 @@ function countAction(st, view, a) {
 }
 function countEvents(st, events, oppSeat) { for (const ev of events || []) if (ev.type === 'damage' && ev.target && ev.target.kind === 'hero' && ev.target.seat === oppSeat && ev.amount > 0) st.face += ev.amount; }
 
-async function playLocal({ pilot = 'rl_dqn_best', ai = 'rule2', deck, mods = {}, cheatIds = [], speed = 'human', onAction, stop } = {}) {
+// heroPower: 내 영웅 능력 id (없거나 'random' 이면 판마다 무작위 — 화면의 HeroPowerPref 와 같음)
+async function playLocal({ pilot = 'rl_dqn_best', ai = 'rule2', deck, mods = {}, cheatIds = [], speed = 'human', onAction, stop, heroPower } = {}) {
   const P = getBot(pilot).bot, A = getBot(ai).bot, st = newStats();
-  let s = E.newGame(Math.random, { mods: [{}, mods], decks: [deck, E.buildRandomDeck()], heroPowers: [E.randomHeroPower(), E.randomHeroPower()] });
+  const myHp = E.HERO_POWERS[heroPower] ? heroPower : E.randomHeroPower();
+  let s = E.newGame(Math.random, { mods: [{}, mods], decks: [deck, E.buildRandomDeck()], heroPowers: [myHp, E.randomHeroPower()] });
   const start = s.seats[0].startIds || [];
-  if (start.length) { const ids = chooseMulligan(s.seats[0].hand, start); if (ids.length) E.mulliganHand(s, 0, ids); await sleep(think(speed, { legal: [] })); }
+  if (start.length) { const ids = chooseMulligan(s.seats[0].hand, start, { first: s.first === 0 }); if (ids.length) E.mulliganHand(s, 0, ids); else s.seats[0].startIds = []; await sleep(think(speed, { legal: [] })); }
   let steps = 0;
   while (!s.over && s.turnNo <= 200 && steps++ < 3000) {
     if (stop && stop()) return null;

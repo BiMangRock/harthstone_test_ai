@@ -19,7 +19,7 @@ function resolveDeck(spec, rng, label) {
 }
 
 // 한 판. A 기준 결과: 1 승 / 0 패 / 0.5 무 / null 멈춤·오류
-// opts: { deckA, deckB, aSeat(0|1), heroPower:'random'|'none' }
+// opts: { deckA, deckB, aSeat(0|1), heroPower:'random'|'none', hpA, hpB(영웅 능력 id 고정, 없으면 무작위), mullA, mullB(멀리건 방식, 없으면 안 함) }
 function playGame(Aspec, Bspec, seed, opts = {}) {
   const A = typeof Aspec === 'string' ? getBot(Aspec) : Aspec;
   const B = typeof Bspec === 'string' ? getBot(Bspec) : Bspec;
@@ -27,7 +27,8 @@ function playGame(Aspec, Bspec, seed, opts = {}) {
   const r = k => mulberry32((seed ^ Math.imul(k, 0x27D4EB2F)) >>> 0);   // 줄기 k 별 난수
   const rHp = r(1), rCheat = r(2), rDeckB = r(3), rDeckA = r(4), rGame = r(5);
 
-  const hp = opts.heroPower === 'none' ? null : [E.randomHeroPower(rHp), E.randomHeroPower(rHp)];
+  let hp = opts.heroPower === 'none' ? null : [E.randomHeroPower(rHp), E.randomHeroPower(rHp)];   // 무작위는 늘 뽑아 둔다 → 고정해도 다른 난수 줄기는 그대로
+  if (hp && (opts.hpA || opts.hpB)) { hp = hp.slice(); if (E.HERO_POWERS[opts.hpA]) hp[aSeat] = opts.hpA; if (E.HERO_POWERS[opts.hpB]) hp[bSeat] = opts.hpB; }
   let mods;
   if (A.cheats || B.cheats) {
     mods = [{}, {}];
@@ -39,6 +40,11 @@ function playGame(Aspec, Bspec, seed, opts = {}) {
   const decks = []; decks[aSeat] = deckA; decks[bSeat] = deckB;
 
   let s = E.newGame(rGame, { decks, heroPowers: hp, mods });
+  for (const [seat, pol] of [[aSeat, opts.mullA], [bSeat, opts.mullB]]) {             // 멀리건 (sim\mulligan.js)
+    if (!pol || pol === 'none') continue;
+    const P = s.seats[seat], ids = require('./mulligan.js').choose(pol, P.hand, P.startIds || [], { first: s.first === seat });
+    if (ids.length) E.mulliganHand(s, seat, ids); else P.startIds = [];
+  }
   let steps = 0;
   while (!s.over && s.turnNo <= MAX_TURNS) {
     if (++steps > MAX_STEPS) break;
@@ -87,8 +93,9 @@ function comparePaired(pilot, opp, deckX, deckY, games, opts = {}) {
   let n = 0, sx = 0, sy = 0, sd = 0, sd2 = 0;
   for (let g = from; g < from + games; g++) {
     const gs = gameSeed(seed, g), base = { ...opts, aSeat: g % 2 };
-    const x = playGame(P, O, gs, { ...base, deckA: deckX }).result;
-    const y = playGame(P, O, gs, { ...base, deckA: deckY }).result;
+    // hpX/hpY, mullX/mullY: 같은 덱으로 영웅 능력·멀리건만 바꿔 비교할 때
+    const x = playGame(P, O, gs, { ...base, deckA: deckX, hpA: opts.hpX ?? opts.hpA, mullA: opts.mullX ?? opts.mullA }).result;
+    const y = playGame(P, O, gs, { ...base, deckA: deckY, hpA: opts.hpY ?? opts.hpA, mullA: opts.mullY ?? opts.mullA }).result;
     if (x === null || y === null) continue;
     n++; sx += x; sy += y; const d = x - y; sd += d; sd2 += d * d;
   }
@@ -96,12 +103,17 @@ function comparePaired(pilot, opp, deckX, deckY, games, opts = {}) {
 }
 
 // 카드 가치표용: 양쪽 무작위 덱으로 두고, 카드마다 [그 카드가 든 덱의 판 수, 승 수] 를 센다 (양쪽 덱 모두 센다).
-// 반환: { n, tally: { 카드: [판, 승] } }
+// opts.pairs 면 두 장 조합도 센다 (시너지 표): pairs: { 'a|b': [판, 승] }  (a < b)
+// 반환: { n, tally: { 카드: [판, 승] }, pairs? }
 function cardStats(Aspec, Bspec, games, opts = {}) {
   const A = typeof Aspec === 'string' ? getBot(Aspec) : Aspec;
   const B = typeof Bspec === 'string' ? getBot(Bspec) : Bspec;
-  const seed = opts.seed ?? 777, from = opts.from || 0, tally = {};
-  const add = (deck, r) => { for (const n of new Set(deck)) { const t = tally[n] || (tally[n] = [0, 0]); t[0]++; t[1] += r; } };
+  const seed = opts.seed ?? 777, from = opts.from || 0, tally = {}, pairs = opts.pairs ? {} : null;
+  const add = (deck, r) => {
+    const u = [...new Set(deck)].sort();
+    for (const n of u) { const t = tally[n] || (tally[n] = [0, 0]); t[0]++; t[1] += r; }
+    if (pairs) for (let i = 0; i < u.length; i++) for (let j = i + 1; j < u.length; j++) { const k = u[i] + '|' + u[j], t = pairs[k] || (pairs[k] = [0, 0]); t[0]++; t[1] += r; }
+  };
   let n = 0;
   for (let g = from; g < from + games; g++) {
     const gs = gameSeed(seed, g), rd = mulberry32((gs ^ 0x51ED270B) >>> 0);
@@ -110,7 +122,7 @@ function cardStats(Aspec, Bspec, games, opts = {}) {
     if (r === null) continue;
     n++; add(dA, r); if (opts.both !== false) add(dB, 1 - r);
   }
-  return { n, tally };
+  return pairs ? { n, tally, pairs } : { n, tally };
 }
 
 // raw = { n, sx, sy, sd, sd2 } (여러 조각을 더한 뒤 계산할 수 있게 원자료도 같이 돌려준다)

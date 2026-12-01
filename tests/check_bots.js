@@ -8,6 +8,7 @@ const fs = require('node:fs');
 process.env.BOT_ACCOUNTS = path.join(os.tmpdir(), `card_bots_accounts_${process.pid}.json`);
 process.env.BOT_STATE_DIR = path.join(os.tmpdir(), `card_bots_state_${process.pid}`);   // 실제 bots\state 를 건드리지 않게
 process.env.BOT_ORDERS = path.join(os.tmpdir(), `card_bots_orders_${process.pid}.json`);
+process.env.META_DECKS = path.join(os.tmpdir(), `card_bots_meta_${process.pid}.json`);
 const { createMock } = require('./mock_server.js');
 const Accounts = require('../bots/accounts.js');
 const { startRunner } = require('../demo/runner.js');
@@ -47,6 +48,8 @@ const nBots = +(process.argv[2] || 4), games = +(process.argv[3] || 3);
   if (nBots >= 3) ok(bots[2].st.packs >= 2 && !Orders.get(bots[2].account.username) && bots[2].st.log.some(l => l.kind === 'order'), `팩 2개 지시(한 번): 팩 ${bots[2].st.packs}개 · 끝나고 자동으로`);
   if (nBots >= 4) ok(kinds(bots[3]).has('bet') && !Orders.get(bots[3].account.username), `배팅 지시(한 번): 배팅 후 자동으로 (${[...kinds(bots[3])].join(',')})`);
   ok(s.feed.some(e => e.kind === 'order' && /지시 이어서/.test(e.text)), '사건 기록에 📣 지시가 남음');
+  const metaN = Object.keys(require('../sim/meta.js').load()).length; ok(metaN === nBots, `봇 덱이 메타 덱으로 기록됨 (${metaN}개)`);
+  const hpNotes = s.feed.filter(e => e.kind === 'deck' && /영웅 능력/.test(e.text)); ok(hpNotes.length > 0, `덱을 짜면 영웅 능력도 고름 (${hpNotes.length}번, 예: ${hpNotes[0] && hpNotes[0].text})`);
   const feed = s.feed.filter(e => ['shop', 'deck', 'bet', 'order'].includes(e.kind)).slice(-10);
   feed.forEach(e => console.log(`     [${e.who}] ${e.kind}: ${e.text}`));
   await run.stopAll();
@@ -57,7 +60,7 @@ const nBots = +(process.argv[2] || 4), games = +(process.argv[3] || 3);
     const r = await run.scenario(sc.id);
     ok(r.pass && !r.skip, `${r.title}: ${r.lines.join(' / ')}`);
   }
-  await run.close(); mock.close(); fs.rmSync(process.env.BOT_ACCOUNTS, { force: true }); fs.rmSync(process.env.BOT_STATE_DIR, { recursive: true, force: true }); fs.rmSync(process.env.BOT_ORDERS, { force: true });
+  await run.close(); mock.close(); fs.rmSync(process.env.BOT_ACCOUNTS, { force: true }); fs.rmSync(process.env.BOT_STATE_DIR, { recursive: true, force: true }); fs.rmSync(process.env.BOT_ORDERS, { force: true }); fs.rmSync(process.env.META_DECKS, { force: true });
   console.log(fail ? `\n실패 ${fail}개` : '\n모두 통과');
   process.exit(fail ? 1 : 0);
 })().catch(e => { console.error('오류:', e.stack || e.message); process.exit(1); });
