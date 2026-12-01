@@ -6,6 +6,8 @@ const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
 const { spawn, exec } = require('node:child_process');
+const Orders = require('../bots/orders.js');
+const brain = () => require(path.join(ROOT, 'sim', 'brain.js'));
 
 const ROOT = path.join(__dirname, '..');
 const PORT = +(process.env.UI_PORT || 3099), DEMO_PORT = 3100;
@@ -32,6 +34,7 @@ const JOBS = {
   check1:      () => ({ title: '검사 1: 시뮬레이션 기반', args: ['tests/check_stage1.js', '120'] }),
   check2:      () => ({ title: '검사 2: 판단 로직', args: ['tests/check_stage2.js'] }),
   checkBots:   () => ({ title: '검사 3: 가짜 서버로 봇·시나리오', args: ['tests/check_bots.js', '4', '3'] }),
+  checkGate:   () => ({ title: '검사 4: 브라우저 봇 입력 차단', args: ['tests/check_gate.js'] }),
   economy:     (p) => ({ title: `경제 시뮬레이션 (봇 ${int(p.bots, 2, 8, 5)}명 × ${int(p.games, 5, 300, 60)}판${p.fast ? ', 가볍게' : ''})`,
                  args: ['sim/economy_sim.js', `--bots=${int(p.bots, 2, 8, 5)}`, `--games=${int(p.games, 5, 300, 60)}`, `--bench=${p.fast ? 60 : 120}`, `--benchEvery=${int(p.every, 3, 50, 15)}`, ...(p.fast ? ['--fast'] : [])] }),
   deckOpt:     (p) => ({ title: `덱 최적화 (추천 덱, ${int(p.rounds, 1, 20, 6)}라운드)`, args: ['sim/deck_opt.js', 'default', `--rounds=${int(p.rounds, 1, 20, 6)}`, '--out=decks/opt_ui.json'] }),
@@ -74,7 +77,8 @@ async function demoState() { try { const r = await fetch(`http://127.0.0.1:${DEM
 function accounts() {
   let l; try { l = JSON.parse(fs.readFileSync(path.join(ROOT, 'bots', 'accounts.json'), 'utf8')); } catch (_) { return []; }
   const st = u => { try { return JSON.parse(fs.readFileSync(path.join(ROOT, 'bots', 'state', String(u).replace(/[^\w가-힣-]/g, '_') + '.json'), 'utf8')); } catch (_) { return null; } };
-  return l.map(a => { const s = st(a.username), t = (s && s.stats) || {}; return { username: a.username, nickname: a.nickname, kind: a.kind, persona: a.persona || (s && s.persona) || '', games: t.games || 0, wins: t.wins || 0, gold: t.gold, cards: t.cards, at: s && s.at }; });
+  const orders = Orders.load(); let label = () => ''; try { label = brain().orderLabel; } catch (_) {}
+  return l.map(a => { const s = st(a.username), t = (s && s.stats) || {}, o = orders[a.username] || null; return { username: a.username, nickname: a.nickname, kind: a.kind, persona: a.persona || (s && s.persona) || '', games: t.games || 0, wins: t.wins || 0, gold: t.gold, cards: t.cards, at: s && s.at, order: o, orderLabel: o ? label(o) : '' }; });
 }
 function reports() { const d = path.join(ROOT, 'out'); try { return fs.readdirSync(d).filter(f => f.endsWith('.html')).map(f => ({ f, t: fs.statSync(path.join(d, f)).mtimeMs })).sort((a, b) => b.t - a.t).slice(0, 10); } catch (_) { return []; } }
 function ready() {
@@ -86,8 +90,9 @@ function ready() {
 async function state(withLogs) {
   const cfg = loadCfg();
   const [up, demo] = await Promise.all([health(cfg.server), demoState()]);
-  let personas = {}; try { personas = Object.fromEntries(Object.entries(require(path.join(ROOT, 'sim', 'brain.js')).PERSONAS).map(([k, v]) => [k, { label: v.label, icon: v.icon, desc: v.desc }])); } catch (_) {}
-  return { cfg, serverUp: up, personas, demo: demo && { auto: demo.auto, accounts: demo.accounts, botStates: Object.fromEntries((demo.bots || []).map(b => [b.name, b.state])), online: demo.online, inMatch: demo.inMatch, bots: demo.bots.length, rps: demo.rps, p95: demo.p95, errRate: demo.errRate, packs: demo.econ.packs, games: demo.games, freeAccounts: demo.freeAccounts, scenarios: demo.scenarios.slice(0, 6) },
+  let personas = {}, orderTypes = {}, tiers = {}; try { const B = brain(), R = require(path.join(ROOT, 'sim', 'rules.js')); personas = Object.fromEntries(Object.entries(B.PERSONAS).map(([k, v]) => [k, { label: v.label, icon: v.icon, desc: v.desc }])); orderTypes = B.ORDERS; tiers = { mid: R.ECON.BET_TIERS, hard: R.HARD_BET_TIERS }; } catch (_) {}
+  return { cfg, serverUp: up, personas, orderTypes, tiers, demo: demo && { auto: demo.auto, accounts: demo.accounts, botStates: Object.fromEntries((demo.bots || []).map(b => [b.name, b.state])),
+    botInfo: Object.fromEntries((demo.bots || []).map(b => [b.username || b.name, { name: b.name, state: b.state, kind: b.kind, manual: !!b.manual, order: b.order || '', last: b.last || '' }])), online: demo.online, inMatch: demo.inMatch, bots: demo.bots.length, rps: demo.rps, p95: demo.p95, errRate: demo.errRate, packs: demo.econ.packs, games: demo.games, freeAccounts: demo.freeAccounts, scenarios: demo.scenarios.slice(0, 6) },
     ready: ready(), accounts: accounts(), reports: reports(), demoPort: DEMO_PORT,
     jobs: [...jobs.values()].map(j => ({ id: j.id, title: j.title, state: j.state, started: j.started, ended: j.ended, long: j.long, last: j.lines[j.lines.length - 1] || '', lines: withLogs === j.id ? j.lines : undefined })) };
 }
@@ -107,18 +112,24 @@ const handler = async (req, res) => {
     if (u.pathname === '/api/stop' && req.method === 'POST') { const b = await body(req); return J(res, 200, { ok: stop(b.id) }); }
     if (u.pathname === '/api/demo' && req.method === 'POST') {                    // 시연 중인 실행기에 버튼 전달 (봇 추가·빼기·정지·시나리오)
       const b = await body(req), isSc = b.cmd === 'scenario';
-      const allowed = ['add', 'remove', 'pause', 'resume', 'stop', 'auto', 'persona'];
+      const allowed = ['add', 'remove', 'pause', 'resume', 'stop', 'auto', 'persona', 'order', 'manual'];
       if (!isSc && !allowed.includes(b.cmd)) return J(res, 400, { error: '알 수 없는 명령' });
       const names = (Array.isArray(b.names) ? b.names : []).filter(u => /^[\w가-힣-]{1,32}$/.test(u)).slice(0, 200);
       if (b.cmd === 'persona') {                                   // 시연 중이 아니어도 성격은 저장
         if (!/^[a-z]+$/.test(b.persona || '')) return J(res, 400, { error: '잘못된 성격' });
         try { const f = path.join(ROOT, 'bots', 'accounts.json'), l = JSON.parse(fs.readFileSync(f, 'utf8')); l.forEach(a => { if (names.includes(a.username)) a.persona = b.persona; }); fs.writeFileSync(f, JSON.stringify(l, null, 1)); } catch (e) { return J(res, 500, { error: e.message }); }
       }
+      let order = null;
+      if (b.cmd === 'order') {                                     // 지시: 정해진 값만 받아 정리 → 시연 중이 아니어도 저장 (다음 접속 때 이어서)
+        const o = b.order || {}; order = { type: String(o.type || ''), mode: o.mode === 'once' ? 'once' : 'keep', n: int(o.n, 1, 50, 1), ai: o.ai === 'hard' ? 'hard' : 'mid', tier: int(o.tier, 0, 2000, 0) };
+        if (!brain().ORDERS[order.type]) return J(res, 400, { error: '알 수 없는 지시' });
+        const norm = brain().normOrder(order); for (const u of names) Orders.set(u, norm);
+      }
       const payload = isSc ? { id: /^[\w-]+$/.test(b.id || '') ? b.id : 'all' }
         : b.cmd === 'auto' ? { cmd: 'auto', on: !!b.on, min: int(b.min, 0, 200, 3), max: int(b.max, 0, 200, 8), period: int(b.period, 60, 7200, 600) }
-        : { cmd: b.cmd, kind: b.kind === 'browser' ? 'browser' : 'socket', n: int(b.n, 1, 50, 1), names, persona: b.persona };
+        : { cmd: b.cmd, kind: b.kind === 'browser' ? 'browser' : 'socket', n: int(b.n, 1, 50, 1), names, persona: b.persona, order, on: !!b.on };
       try { const r = await fetch(`http://127.0.0.1:${DEMO_PORT}/api/${isSc ? 'scenario' : 'control'}`, { method: 'POST', body: JSON.stringify(payload), signal: AbortSignal.timeout(5000) }); return J(res, r.status, { ok: r.ok }); }
-      catch (_) { if (b.cmd === 'persona') return J(res, 200, { ok: true }); return J(res, 409, { error: '시연이 실행 중이 아닙니다. 먼저 「시연 시작」을 누르세요.' }); }
+      catch (_) { if (b.cmd === 'persona' || b.cmd === 'order') return J(res, 200, { ok: true, saved: true }); if (b.cmd === 'manual') return J(res, 409, { error: '시연 중인 브라우저 봇만 직접 조작할 수 있습니다' }); return J(res, 409, { error: '시연이 실행 중이 아닙니다. 먼저 「시연 시작」을 누르세요.' }); }
     }
     if (u.pathname === '/api/accounts/remove' && req.method === 'POST') {   // 목록에서 빼기 (서버 계정은 그대로)
       const b = await body(req), names = (Array.isArray(b.names) ? b.names : []).map(String);

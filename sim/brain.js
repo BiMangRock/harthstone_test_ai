@@ -41,8 +41,104 @@ function newState({ rng, gold = R.ECON.START_GOLD, collection, deck } = {}) {
 
 function note(state, kind, text, extra) { state.log.push({ t: Date.now(), g: state.games, kind, text, ...(extra || {}) }); if (state.log.length > 300) state.log.shift(); }
 
+// ---- 지시 (제어판에서 봇마다 내리는 명령). state.order = { id, type, mode:'once'|'keep', n, ai, tier }
+//  once = 한 번 하고 자동으로 돌아감 / keep = 다른 지시를 받을 때까지 계속
+const ORDERS = {
+  auto:     { icon: '🔄', label: '자동 (성격대로)',   desc: '성격에 따라 알아서' },
+  pvp:      { icon: '⚔️', label: '유저 대전하기',     desc: '유저 대전만' },
+  ai:       { icon: '🤖', label: 'AI 대전하기',       desc: '일반 AI 대전(중급2)만' },
+  bet:      { icon: '🎲', label: '배팅하기',          desc: '배당·금액은 봇이 계산 (배당 직접 지정 가능)' },
+  money:    { icon: '🧠', label: '최적으로 돈 모으기', desc: '🧠 학습형 전략으로 (성격은 그대로)' },
+  packs:    { icon: '🃏', label: '팩 사기',           desc: '지금 골드로 N개 사고 덱 다시 짜기' },
+  optimize: { icon: '🛠️', label: '덱 다시 짜기',      desc: '바로 덱 최적화', onceOnly: true },
+  rest:     { icon: '💤', label: '쉬기',              desc: '접속은 유지, 아무것도 안 함' },
+};
+const REST_ONCE_MS = 60000, REST_STEP_MS = 15000;
+// 입력을 검사해서 정리된 지시 (auto 는 null = 지시 없음)
+function normOrder(o) {
+  if (!o || !ORDERS[o.type] || o.type === 'auto') return null;
+  const out = { id: o.id || Date.now() + Math.floor(Math.random() * 1000), type: o.type, mode: o.mode === 'once' || ORDERS[o.type].onceOnly ? 'once' : 'keep', at: o.at || new Date().toISOString() };
+  if (o.type === 'packs') out.n = Math.max(1, Math.min(50, Math.floor(+o.n) || 1));
+  if (o.type === 'bet') {
+    out.ai = o.ai === 'hard' ? 'hard' : 'mid';
+    const tiers = out.ai === 'hard' ? R.HARD_BET_TIERS : R.ECON.BET_TIERS;
+    if (tiers.includes(+o.tier)) out.tier = +o.tier;
+  }
+  if (o.type === 'packs' && o.mode !== 'keep') out.left = out.n;
+  return out;
+}
+function orderLabel(o) {
+  if (!o) return '';
+  const d = ORDERS[o.type]; if (!d) return '';
+  let s = `${d.icon} ${d.label}`;
+  if (o.type === 'packs') s = `${d.icon} 팩 ${o.n}개 사기`;
+  if (o.type === 'bet') s += ` (${o.ai === 'hard' ? '상급' : '중급2'}${o.tier ? ` ${o.tier}%` : ''})`;
+  return s + (d.onceOnly ? '' : o.mode === 'once' ? ' · 한 번' : ' · 계속');
+}
+// 지시가 있으면 그 지시에 맞는 행동. 행동에 order(지시 id)를 붙여 둔다 → 끝났는지 afterStep 이 본다
+function orderNext(state, persona, rng) {
+  const o = state.order, tag = a => (a ? { ...a, order: o.id } : a);
+  if (o.type === 'pvp') return tag({ type: 'pvp', why: '📣 지시: 유저 대전' });
+  if (o.type === 'ai') return tag({ type: 'ai', why: '📣 지시: AI 대전' });
+  if (o.type === 'optimize') return tag({ type: 'optimize', opt: (PERSONAS[persona] || {}).opt || {}, force: true });
+  if (o.type === 'rest') return tag({ type: 'rest', ms: o.mode === 'once' ? REST_ONCE_MS : REST_STEP_MS });
+  if (o.type === 'money') return tag(nextAuto(state, 'learner', rng));
+  if (o.type === 'bet') {
+    if (!state.odds || state.oddsKey !== D.deckKey(state.deck)) return tag({ type: 'odds' });
+    // 지시 범위(중급2/상급, 배당)만 남긴 승률표로 계산. 기대값이 음수여도 '배팅하라'는 지시라 골드 5% 소액으로 건다
+    const src = state.odds, odds = {};
+    if (o.ai === 'mid') { for (const t of R.ECON.BET_TIERS) if (!o.tier || o.tier === t) odds[t] = src[t]; }
+    else if (src.hard) { odds.hard = {}; for (const t of R.HARD_BET_TIERS) if (!o.tier || o.tier === t) odds.hard[t] = src.hard[t]; }
+    const P = PERSONAS[persona] || PERSONAS.collector;
+    const any = Object.values(o.ai === 'hard' ? odds.hard || {} : odds).some(Number.isFinite);
+    if (!any) return tag({ type: 'ai', why: '📣 배팅 지시: 이 배당의 승률을 아직 모름 → AI 대전' });
+    const b = Bet.advise(odds, state.gold, { ...P.bet, hard: o.ai === 'hard', risk: Math.max(0.05, P.bet.risk || 0) });
+    if (!b.bet) return tag({ type: 'ai', why: `📣 배팅 지시: ${b.reason} → AI 대전으로 골드 벌기` });
+    if (b.gamble && state.gold < 50) return tag({ type: 'ai', why: `📣 배팅 지시: 기대값이 음수인데 골드가 ${state.gold}뿐 → AI 대전으로 먼저 벌기` });
+    return tag({ type: 'bet', bet: b.bet, tier: b.tier, ai: b.ai || o.ai, reason: `📣 지시 배팅 · ${b.reason}` });
+  }
+  if (o.type === 'packs') {
+    const price = R.SHOP.PACK_PRICE, can = Math.floor(state.gold / price);
+    const adv = Shop.advise(state, (PERSONAS[persona] || PERSONAS.collector).shop);
+    if (adv.action === 'disenchant') return tag({ type: 'shop', advice: adv });        // 남는 카드는 먼저 가루로 (덱 짜기 전에)
+    if (o.mode === 'once') {
+      if (o.left > 0 && can > 0) {
+        const count = Math.min(o.left, can, R.SHOP.MAX_BUY, 5);
+        return tag({ type: 'shop', packs: count, advice: { action: 'pack', count, reason: `📣 지시: 팩 ${count}개 (남은 ${o.left - count}개)` } });
+      }
+      const why = o.left > 0 ? `골드가 모자라 ${o.n - o.left}개만 삼` : `팩 ${o.n}개 다 삼`;
+      return tag({ type: 'optimize', opt: {}, force: true, final: true, why: `📣 ${why} → 덱 다시 짜기` });
+    }
+    if (can > 0) { const count = Math.min(o.n, can, R.SHOP.MAX_BUY); return tag({ type: 'shop', advice: { action: 'pack', count, reason: `📣 지시(계속): 팩 ${count}개` } }); }
+    const P = PERSONAS[persona] || PERSONAS.collector;                                 // 골드가 없으면 판으로 벌고, 새 카드가 쌓이면 덱 짜기
+    if (state.games > 0 && (state.newCards >= P.optNewCards || state.gamesSinceOpt >= P.optEvery) && state.gamesSinceOpt >= 2) return tag({ type: 'optimize', opt: P.opt || {} });
+    return tag({ type: 'ai', why: `📣 팩 살 골드 모으기 (${state.gold}/${price})` });
+  }
+  return null;
+}
+// 행동을 하고 난 뒤 (실제 봇이 부른다). played = 이번 행동에서 판이 끝났는가. 지시가 끝났으면 알림 문구를 돌려준다
+function afterStep(state, action, { played = false } = {}) {
+  const o = state.order;
+  if (!o || !action || action.order !== o.id) return null;
+  if (o.type === 'packs' && action.packs) o.left = Math.max(0, o.left - action.packs);
+  if (o.mode !== 'once') return null;
+  let done = false;
+  if (['pvp', 'ai', 'bet'].includes(o.type)) done = played;
+  else if (o.type === 'money') done = played || action.type === 'shop';
+  else if (o.type === 'optimize') done = action.type === 'optimize';
+  else if (o.type === 'packs') done = !!action.final;
+  else if (o.type === 'rest') done = action.type === 'rest';
+  if (!done) return null;
+  state.order = null;
+  return `📣 지시 끝: ${orderLabel(o)} → 🔄 자동으로 돌아감`;
+}
+
 // 다음 할 일
 function next(state, persona, rng = Math.random) {
+  if (state.order) { const a = orderNext(state, persona, rng); if (a) return a; }
+  return nextAuto(state, persona, rng);
+}
+function nextAuto(state, persona, rng = Math.random) {
   const P = PERSONAS[persona] || PERSONAS.collector;
   if (state.games > 0 && (state.newCards >= P.optNewCards || state.gamesSinceOpt >= P.optEvery) && state.gamesSinceOpt >= 2) return { type: 'optimize', opt: P.opt || {} };
   const adv = Shop.advise(state, P.shop);
@@ -86,4 +182,4 @@ function gotCards(state, names) {
 }
 function afterOptimize(state, deck) { state.deck = deck; state.newCards = 0; state.gamesSinceOpt = 0; state.everOptimized = true; }
 
-module.exports = { PERSONAS, PERSONA_IDS, starterCollection, newState, next, note, afterGame, gotCards, afterOptimize };
+module.exports = { PERSONAS, PERSONA_IDS, ORDERS, normOrder, orderLabel, afterStep, starterCollection, newState, next, nextAuto, note, afterGame, gotCards, afterOptimize };

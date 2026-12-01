@@ -24,7 +24,8 @@ function dayKey(now = new Date()) {                         // economy.js 와 �
 }
 
 class SocketBot {
-  constructor({ base, account, persona = 'collector', metrics, planner, speed = 'human', pilot = 'rl_dqn_best', ai = 'rule2', maxGames = Infinity, queueTimeoutMs = 90000, rankMode = false }) {
+  constructor({ base, account, persona = 'collector', metrics, planner, speed = 'human', pilot = 'rl_dqn_best', ai = 'rule2', maxGames = Infinity, queueTimeoutMs = 90000, rankMode = false, order = null, onOrderDone = null }) {
+    this.order = order; this.onOrderDone = onOrderDone;
     this.account = account; this.name = account.nickname || account.username; this.persona = persona;
     this.metrics = metrics; this.planner = planner; this.speed = speed; this.pilotName = pilot; this.ai = ai; this.maxGames = maxGames;
     this.queueTimeoutMs = queueTimeoutMs; this.pvpMode = rankMode ? 'rank' : 'normal';
@@ -37,7 +38,7 @@ class SocketBot {
     this.state = state;
     if (!this.metrics) return;
     const s = this.st || {};
-    this.metrics.bot(this.name, { kind: 'socket', fallbacks: this.fallbackActs || 0, persona: B.PERSONAS[this.persona] ? `${B.PERSONAS[this.persona].icon} ${B.PERSONAS[this.persona].label}` : this.persona, state, gold: s.gold, dust: s.dust,
+    this.metrics.bot(this.name, { kind: 'socket', username: this.account.username, order: B.orderLabel(this.order), fallbacks: this.fallbackActs || 0, persona: B.PERSONAS[this.persona] ? `${B.PERSONAS[this.persona].icon} ${B.PERSONAS[this.persona].label}` : this.persona, state, gold: s.gold, dust: s.dust,
       games: s.games, wins: s.wins, packs: s.packs, cards: s.collection ? s.collection.size() : 0, ...extra });
   }
 
@@ -67,6 +68,7 @@ class SocketBot {
     if (!this.st || D.deckKey(deck) !== D.deckKey(st.deck)) st.deck = deck;
     st.dust = p.ok ? p.data.dust || 0 : 0;
     if (sh.ok && sh.data.pity) st.pity = { sinceEpic: sh.data.pity.sinceEpic, sinceLegend: sh.data.pity.sinceLegend };
+    st.order = this.order || null;
     this.st = st;
   }
   async connectWs() {
@@ -106,17 +108,32 @@ class SocketBot {
   }
 
   // ---------- 두뇌가 고른 일 하나 ----------
+  // 지시 바꾸기 (실행 중이면 다음 행동부터)
+  setOrder(order) { this.order = order || null; if (this.st) this.st.order = this.order; this.status(this.state || 'idle'); }
   async step() {
     if (this.liveMatch()) { this.ev('pvp', '진행 중인 판이 있어 이어서 함'); return this.doPvp(true).catch(e => this.ev('error', 'pvp: ' + e.message)); }
-    const a = B.next(this.st, this.persona);
+    const a = B.next(this.st, this.persona), g0 = this.st.games;
+    if (a.why && a.order) this.status(this.state, { last: a.why });
     try {
-      if (a.type === 'shop') return await this.doShop(a.advice);
-      if (a.type === 'optimize') return await this.doOptimize(a.opt);
-      if (a.type === 'odds') { this.status('thinking'); this.st.odds = await this.planner.odds(this.st.deck); this.st.oddsKey = D.deckKey(this.st.deck); return; }
-      if (a.type === 'pvp') return await this.doPvp();
-      if (a.type === 'bet') return await this.doLocal('bet', a);
-      return await this.doLocal('ai', a);
+      if (a.type === 'shop') await this.doShop(a.advice);
+      else if (a.type === 'optimize') await this.doOptimize(a.opt);
+      else if (a.type === 'odds') { this.status('thinking'); this.st.odds = await this.planner.odds(this.st.deck); this.st.oddsKey = D.deckKey(this.st.deck); }
+      else if (a.type === 'rest') await this.doRest(a.ms);
+      else if (a.type === 'pvp') await this.doPvp();
+      else if (a.type === 'bet') await this.doLocal('bet', a);
+      else await this.doLocal('ai', a);
     } catch (e) { this.ev('error', `${a.type}: ${e.message}`); await sleep(2000); await this.load().catch(() => {}); }
+    this.orderStep(a, this.st.games > g0);
+  }
+  orderStep(a, played) {
+    const msg = B.afterStep(this.st, a, { played });
+    if (this.st.order && this.st.order !== this.order) this.order = this.st.order;   // 남은 팩 수 같은 진행 상황
+    if (msg) { this.order = null; this.ev('order', msg); if (this.onOrderDone) this.onOrderDone(this); this.status(this.state); }
+  }
+  // 쉬기 지시: 접속(웹소켓)은 그대로 두고 기다린다. 지시가 바뀌거나 멈추면 바로 깬다
+  async doRest(ms) {
+    const o = this.order; this.status('idle', { last: '💤 쉬는 중 (지시)' });
+    const t = Date.now(); while (this.running && Date.now() - t < ms && this.order === o) await sleep(500);
   }
 
   takeCollection(col) {                                        // 서버가 준 컬렉션으로 바꾸고, 새로 덱에 넣을 수 있게 된 장수를 센다

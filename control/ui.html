@@ -46,6 +46,12 @@ a{color:var(--acc)}
 .on-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--muted);margin-right:5px}.on-dot.run{background:var(--good)}.on-dot.rest{background:var(--warn)}
 #botTable td,#botTable th{white-space:nowrap}#botTable tr.sel td{background:var(--panel2)}#botTable select{padding:3px 6px;font-size:12.5px}
 .selbar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:4px 0 8px}
+button.sm{font-size:12px;padding:3px 9px;border-radius:7px}button.sm.mon{background:var(--good);border-color:var(--good);color:#fff}
+.otag{display:inline-block;font-size:12px;padding:1px 8px;border-radius:999px;border:1px solid var(--acc);color:var(--acc);margin-right:4px;white-space:nowrap}.otag.auto{border-color:var(--line);color:var(--muted)}
+dialog{border:1px solid var(--line);border-radius:14px;background:var(--bg);color:var(--text);padding:18px 20px;max-width:560px;width:94vw}dialog::backdrop{background:rgba(0,0,0,.35)}
+.olist{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:10px 0}.olist label{display:flex;gap:8px;align-items:flex-start;padding:8px 10px;border:1px solid var(--line);border-radius:10px;cursor:pointer;font-size:13px}
+.olist label:has(input:checked){border-color:var(--acc);background:var(--panel)}.olist small{display:block;color:var(--muted);font-size:11.5px}
+.oopt{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:8px 0;font-size:13px}.oopt[hidden]{display:none}
 </style>
 </head>
 <body>
@@ -76,10 +82,12 @@ a{color:var(--acc)}
       <button id="selAll">전체 선택</button><button id="selNone">선택 해제</button>
       <span class="hint" id="selInfo">선택 0명</span>
       <select id="bulkPersona"><option value="">선택한 봇 성격 바꾸기…</option></select>
+      <button id="bulkOrder" class="pri">📣 선택한 봇에 지시…</button>
       <button id="selForget" class="danger">선택한 봇 목록에서 빼기</button>
     </div>
     <div style="max-height:300px;overflow:auto"><table id="botTable"></table></div>
-    <p class="hint">체크한 봇만 시연·자동 운영에 씁니다 (아무것도 안 고르면 전부). 성격은 봇마다 저장되고, 실행 중인 봇도 다음 행동부터 바뀝니다. 「목록에서 빼기」는 서버 계정을 지우지 않습니다.</p>
+    <p class="hint">체크한 봇만 시연·자동 운영에 씁니다 (아무것도 안 고르면 전부). 성격은 봇마다 저장되고, 실행 중인 봇도 다음 행동부터 바뀝니다. 「목록에서 빼기」는 서버 계정을 지우지 않습니다.<br>
+      「지시」는 성격은 그대로 두고 할 일을 정합니다. 시연 중이 아니어도 저장되어 다음 접속 때 이어집니다. 「🖐 내가 조작」은 시연 중인 브라우저 봇의 입력 차단을 풀고 봇을 멈춥니다 (다시 누르면 봇에게 돌려줌).</p>
   </section>
 
   <section class="pane on" id="p-prep">
@@ -199,8 +207,9 @@ a{color:var(--acc)}
         <button data-run="check1">검사 1: 시뮬레이션 기반</button>
         <button data-run="check2">검사 2: 판단 로직</button>
         <button data-run="checkBots">검사 3: 가짜 서버로 봇 · 시나리오</button>
+        <button data-run="checkGate">검사 4: 브라우저 봇 입력 차단</button>
       </div>
-      <p class="hint">검사 3은 가짜 서버를 스스로 띄우므로 게임 서버가 꺼져 있어도 됩니다 (몇 분).</p>
+      <p class="hint">검사 3은 가짜 서버를 스스로 띄우므로 게임 서버가 꺼져 있어도 됩니다 (몇 분). 검사 4는 playwright(브라우저 봇 준비)가 필요합니다 (몇 초).</p>
     </div>
   </section>
 </div>
@@ -217,6 +226,15 @@ a{color:var(--acc)}
 </aside>
 </div>
 <div class="toast" id="toast"></div>
+<dialog id="orderDlg">
+  <h2 style="margin:0 0 4px;font-size:16px">📣 지시 <span class="hint" id="oWho"></span></h2>
+  <div class="olist" id="oList"></div>
+  <div class="oopt" id="oPacks" hidden>팩 개수 <input type="number" id="oN" value="3" min="1" max="50"></div>
+  <div class="oopt" id="oBet" hidden>상대 <select id="oAi"><option value="mid">중급2</option><option value="hard">상급 (학습 AI)</option></select>
+    배당 <select id="oTier"></select><span class="hint">금액은 봇이 계산 · 기대값이 음수면 골드 5%만</span></div>
+  <div class="oopt" id="oMode">횟수 <label><input type="radio" name="oMode" value="keep" checked> 계속 (다른 지시까지)</label><label><input type="radio" name="oMode" value="once"> 한 번만 하고 원래대로</label></div>
+  <div class="row" style="justify-content:flex-end;margin-top:12px"><button id="oCancel">취소</button><button class="pri" id="oGo">지시하기</button></div>
+</dialog>
 <script>
 const $ = id => document.getElementById(id), esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 let S = null, sel = null, cfgLoaded = false, followLog = true;
@@ -253,6 +271,34 @@ $('log').addEventListener('scroll', e => { const l = e.target; followLog = l.scr
 $('scBtns').innerHTML = SCEN.map(([id, t]) => `<button data-sc="${id}"${id === 'all' ? ' class="pri"' : ''}>${t}</button>`).join('');
 $('scBtns').querySelectorAll('button').forEach(b => b.onclick = async () => { const r = await post('/api/demo', { cmd: 'scenario', id: b.dataset.sc }); toast(r.ok ? '시나리오 실행 중…' : (r.d.error || '실패'), !r.ok); });
 
+
+// ---------- 지시 ----------
+let orderTargets = [];
+function openOrder(names) {
+  if (!names.length) return toast('봇을 먼저 체크하세요', true);
+  orderTargets = names; const O = (S && S.orderTypes) || {};
+  const nick = u => (S.accounts.find(a => a.username === u) || {}).nickname || u;
+  $('oWho').textContent = names.length === 1 ? `· ${nick(names[0])}` : `· ${names.length}명`;
+  const cur = names.length === 1 ? ((S.accounts.find(a => a.username === names[0]) || {}).order || null) : null;
+  $('oList').innerHTML = Object.entries(O).map(([k, v]) => `<label><input type="radio" name="oType" value="${k}"${(cur ? cur.type : 'auto') === k ? ' checked' : ''}><span>${v.icon} ${esc(v.label)}<small>${esc(v.desc)}</small></span></label>`).join('');
+  if (cur) { if (cur.n) $('oN').value = cur.n; if (cur.ai) $('oAi').value = cur.ai; document.querySelector(`input[name=oMode][value=${cur.mode === 'once' ? 'once' : 'keep'}]`).checked = true; }
+  else document.querySelector('input[name=oMode][value=keep]').checked = true;
+  fillTiers(cur && cur.tier); syncOrder(); $('oList').querySelectorAll('input').forEach(i => i.onchange = () => {
+    const t = i.value; document.querySelector(`input[name=oMode][value=${t === 'packs' ? 'once' : 'keep'}]`).checked = true; syncOrder(); });
+  $('orderDlg').showModal();
+}
+function fillTiers(sel) { const T = (S && S.tiers) || {}, l = T[$('oAi').value] || []; $('oTier').innerHTML = '<option value="0">자동 (봇이 고름)</option>' + l.map(t => `<option value="${t}"${+sel === t ? ' selected' : ''}>${t}%</option>`).join(''); }
+function syncOrder() { const t = (document.querySelector('input[name=oType]:checked') || {}).value, O = (S && S.orderTypes) || {};
+  $('oPacks').hidden = t !== 'packs'; $('oBet').hidden = t !== 'bet'; $('oMode').hidden = !t || t === 'auto' || (O[t] && O[t].onceOnly); }
+$('oAi').onchange = () => fillTiers(0);
+$('oCancel').onclick = () => $('orderDlg').close();
+$('oGo').onclick = async () => {
+  const type = (document.querySelector('input[name=oType]:checked') || {}).value; if (!type) return toast('지시를 고르세요', true);
+  const order = { type, mode: document.querySelector('input[name=oMode]:checked').value, n: $('oN').value, ai: $('oAi').value, tier: $('oTier').value };
+  const r = await post('/api/demo', { cmd: 'order', names: orderTargets, order });
+  $('orderDlg').close(); toast(r.ok ? (r.d.saved ? '지시 저장됨 (시연 시작하면 이어서 함)' : '지시함') : (r.d.error || '실패'), !r.ok); tableKey = ''; refresh();
+};
+$('bulkOrder').onclick = () => openOrder(pickedList());
 const fmtT = t => new Date(t).toLocaleTimeString('ko-KR', { hour12: false });
 function render() {
   const s = S, r = s.ready;
@@ -262,21 +308,25 @@ function render() {
     + chip(r.cardValues, '카드 가치표 OK', '카드 가치표 없음') + chip(r.econQ, '🧠 학습형 준비됨', '🧠 학습형: 학습 필요', true) + chip(r.serverRules, '경제 규칙: 서버와 같음', '경제 규칙: 기본값 (가져오기 권장)', true) + chip(r.playwright, '브라우저 봇 가능', '브라우저 봇: 준비 필요', true)
     + chip(s.accounts.length, `봇 계정 ${s.accounts.length}개`, '봇 계정 없음') + (s.demo ? '<span class="chip ok">시연 중</span>' : '');
   const P = s.personas || {}, live = s.demo && s.demo.accounts ? Object.fromEntries(s.demo.accounts.map(a => [a.username, a])) : {};
-  const bs = (s.demo && s.demo.botStates) || {};
-  const ST = { login: '로그인', shop: '상점', thinking: '계산 중', queue: '대기열', pvp: '유저 대전', ai: 'AI 대전', bet: '배팅', paused: '일시정지', stopped: '멈춤', error: '오류', resting: '휴식' };
+  const bs = (s.demo && s.demo.botStates) || {}, bi = (s.demo && s.demo.botInfo) || {};
+  const ST = { login: '로그인', shop: '상점', thinking: '계산 중', queue: '대기열', pvp: '유저 대전', ai: 'AI 대전', bet: '배팅', paused: '일시정지', stopped: '멈춤', error: '오류', resting: '휴식', idle: '💤 쉬는 중(지시)', manual: '🖐 직접 조작 중' };
   const rows = s.accounts.map(a => { const l = live[a.username] || {}, st = bs[a.nickname] || bs[a.username];
     const status = l.online ? `<span class="on-dot run"></span>${esc(ST[st] || st || '실행 중')}` : l.restUntil > Date.now() ? `<span class="on-dot rest"></span>휴식 ${Math.ceil((l.restUntil - Date.now()) / 1000)}초` : '<span class="on-dot"></span>쉬는 중';
-    return { a, status, key: [a.username, a.persona, a.games, a.gold, a.cards, status, picked.has(a.username)].join('|') }; });
+    const info = l.online ? bi[a.username] : null, olabel = (info && info.order) || a.orderLabel || '';
+    return { a, status, info, olabel, key: [a.username, a.persona, a.games, a.gold, a.cards, status, olabel, info && info.manual, info && info.kind, picked.has(a.username)].join('|') }; });
   const key = rows.map(r => r.key).join('/') + Object.keys(P).join();
   if (key !== tableKey && !(document.activeElement && document.activeElement.closest && document.activeElement.closest('#botTable select'))) {
     tableKey = key;
     const opt = cur => Object.entries(P).map(([k, v]) => `<option value="${k}"${k === cur ? ' selected' : ''}>${v.icon} ${esc(v.label)}</option>`).join('') + (cur && !P[cur] ? `<option selected>${esc(cur)}</option>` : !cur ? '<option value="" selected>(처음 실행할 때 정함)</option>' : '');
-    $('botTable').innerHTML = s.accounts.length ? '<tr><th><input type="checkbox" id="chkAll"></th><th>닉네임</th><th>아이디</th><th>성격</th><th>상태</th><th>누적 판</th><th>승률</th><th>골드</th><th>카드</th><th>마지막 실행</th></tr>'
-      + rows.map(({ a, status }) => `<tr class="${picked.has(a.username) ? 'sel' : ''}"><td><input type="checkbox" data-u="${esc(a.username)}"${picked.has(a.username) ? ' checked' : ''}></td><td><b>${esc(a.nickname)}</b></td><td class="hint">${esc(a.username)}${a.kind === 'sample' ? ' · sample' : ''}</td>
-        <td><select data-pu="${esc(a.username)}" title="${esc((P[a.persona] || {}).desc || '')}">${opt(a.persona)}</select></td><td>${status}</td><td>${a.games || '-'}</td><td>${a.games ? Math.round(a.wins / a.games * 100) + '%' : '-'}</td><td>${a.gold ?? '-'}</td><td>${a.cards ?? '-'}</td><td class="hint">${a.at ? new Date(a.at).toLocaleString('ko-KR') : '아직 안 씀'}</td></tr>`).join('')
+    $('botTable').innerHTML = s.accounts.length ? '<tr><th><input type="checkbox" id="chkAll"></th><th>닉네임</th><th>아이디</th><th>성격</th><th>지시</th><th>상태</th><th>누적 판</th><th>승률</th><th>골드</th><th>카드</th><th>마지막 실행</th></tr>'
+      + rows.map(({ a, status, info, olabel }) => `<tr class="${picked.has(a.username) ? 'sel' : ''}"><td><input type="checkbox" data-u="${esc(a.username)}"${picked.has(a.username) ? ' checked' : ''}></td><td><b>${esc(a.nickname)}</b></td><td class="hint">${esc(a.username)}${a.kind === 'sample' ? ' · sample' : ''}</td>
+        <td><select data-pu="${esc(a.username)}" title="${esc((P[a.persona] || {}).desc || '')}">${opt(a.persona)}</select></td>
+        <td><span class="otag${olabel ? '' : ' auto'}">${esc(olabel || '🔄 자동')}</span><button class="sm" data-ou="${esc(a.username)}">지시</button>${info && info.kind === 'browser' ? ` <button class="sm${info.manual ? ' mon' : ''}" data-mu="${esc(a.username)}" data-on="${info.manual ? 0 : 1}">${info.manual ? '🤖 봇에게 돌려주기' : '🖐 내가 조작'}</button>` : ''}</td><td>${status}</td><td>${a.games || '-'}</td><td>${a.games ? Math.round(a.wins / a.games * 100) + '%' : '-'}</td><td>${a.gold ?? '-'}</td><td>${a.cards ?? '-'}</td><td class="hint">${a.at ? new Date(a.at).toLocaleString('ko-KR') : '아직 안 씀'}</td></tr>`).join('')
       : '<tr><td class="hint">계정이 없습니다. ① 준비에서 「새 계정 만들기」를 누르세요.</td></tr>';
     $('botTable').querySelectorAll('input[data-u]').forEach(c => c.onchange = () => { c.checked ? picked.add(c.dataset.u) : picked.delete(c.dataset.u); tableKey = ''; render(); });
     const all = $('chkAll'); if (all) { all.checked = s.accounts.length && s.accounts.every(a => picked.has(a.username)); all.onchange = () => { s.accounts.forEach(a => all.checked ? picked.add(a.username) : picked.delete(a.username)); tableKey = ''; render(); }; }
+    $('botTable').querySelectorAll('button[data-ou]').forEach(b => b.onclick = () => openOrder(picked.has(b.dataset.ou) && pickedList().length > 1 ? pickedList() : [b.dataset.ou]));
+    $('botTable').querySelectorAll('button[data-mu]').forEach(b => b.onclick = async () => { await demoCmd({ cmd: 'manual', names: [b.dataset.mu], on: b.dataset.on === '1' }, b.dataset.on === '1' ? '🖐 직접 조작: 그 창을 마우스로 쓰세요 (봇 멈춤)' : '🤖 봇에게 돌려줌'); tableKey = ''; });
     $('botTable').querySelectorAll('select[data-pu]').forEach(x => x.onchange = async () => { await demoCmd({ cmd: 'persona', persona: x.value, names: [x.dataset.pu] }, '성격 바꿈'); tableKey = ''; });
   }
   if ($('bulkPersona').options.length <= 1) $('bulkPersona').insertAdjacentHTML('beforeend', Object.entries(P).map(([k, v]) => `<option value="${k}">${v.icon} ${esc(v.label)} — ${esc(v.desc || '')}</option>`).join(''));

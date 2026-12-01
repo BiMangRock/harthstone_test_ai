@@ -4,3 +4,5 @@ bots/state/
 control/config.json
 out/economy_2*
 out/*.log
+bots/orders.json
+data/meta_decks.json

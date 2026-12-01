@@ -55,5 +55,31 @@ console.log('5) 두뇌');
   ok(seen.odds > 0, `도박꾼은 배팅 전에 승률표부터 (${JSON.stringify(seen)})`);
   const s2 = { ...st, games: 5, gamesSinceOpt: 5, newCards: 9 }; ok(B.next(s2, 'grinder').type === 'optimize', '새 카드가 쌓이면 덱 최적화'); }
 
+console.log('6) 지시');
+{ const st = B.newState({ rng: mulberry32(4) }); st.games = 3; st.gamesSinceOpt = 3;
+  ok(B.normOrder({ type: 'auto' }) === null, '자동 = 지시 없음');
+  ok(B.normOrder({ type: 'optimize', mode: 'keep' }).mode === 'once', '덱 다시 짜기는 항상 한 번');
+  st.order = B.normOrder({ type: 'pvp', mode: 'keep' });
+  let a = B.next(st, 'gambler'); ok(a.type === 'pvp' && a.order === st.order.id, '유저 대전 지시 → 도박꾼도 유저 대전');
+  ok(B.afterStep(st, a, { played: true }) === null && st.order, '계속 지시는 판이 끝나도 남음');
+  st.order = B.normOrder({ type: 'ai', mode: 'once' }); a = B.next(st, 'collector');
+  ok(a.type === 'ai' && B.afterStep(st, a, { played: false }) === null && st.order, '한 번 지시: 판이 안 끝났으면 남음');
+  const m = B.afterStep(st, a, { played: true }); ok(m && st.order === null, `한 번 지시: 판이 끝나면 자동으로 (${m})`);
+  const s2 = { ...st, gold: 250, order: B.normOrder({ type: 'packs', n: 5, mode: 'once' }) };
+  a = B.next(s2, 'saver'); ok(a.type === 'shop' && a.advice.action === 'pack' && a.advice.count === 2, `팩 5개 지시 · 골드 250 → 지금 2개 (${a.advice && a.advice.reason})`);
+  B.afterStep(s2, a, {}); ok(s2.order.left === 3, '남은 팩 3개'); s2.gold = 0;
+  a = B.next(s2, 'saver'); ok(a.type === 'optimize' && a.final, `골드가 없으면 덱 다시 짜기로 마무리 (${a.why})`);
+  ok(B.afterStep(s2, a, {}) && !s2.order, '덱을 짜면 지시 끝');
+  const odds = { 150: 0.9, 200: 0.85, 300: 0.8, 400: 0.7, 500: 0.5, raw: 0.9, hard: Object.fromEntries(R.HARD_BET_TIERS.map(t => [t, Math.max(0, 0.9 - t / 1000)])) };
+  const s3 = { ...st, gold: 1000, odds, oddsKey: D.deckKey(st.deck), order: B.normOrder({ type: 'bet', ai: 'mid' }) };
+  a = B.next(s3, 'saver'); ok(a.type === 'bet' && a.ai === 'mid' && a.bet > 0, `배팅 지시 → 짠돌이도 배팅 (${a.reason})`);
+  s3.order = B.normOrder({ type: 'bet', ai: 'mid', tier: 500 }); s3.odds = { ...odds, 500: 0.1 };
+  a = B.next(s3, 'saver'); ok(a.type === 'bet' && a.tier === 500 && a.bet === 50, `배당 500% 지정 · 기대값 음수 → 골드 5%만 (${a.bet})`);
+  s3.order = B.normOrder({ type: 'bet', ai: 'hard', tier: 300 }); a = B.next(s3, 'collector'); ok(a.type === 'bet' && a.ai === 'hard' && a.tier === 300, `상급 300% 지정 (${a.reason})`);
+  const s4 = { ...st, odds: null, order: B.normOrder({ type: 'bet' }) }; ok(B.next(s4, 'saver').type === 'odds', '배팅 지시: 승률표부터');
+  s4.order = B.normOrder({ type: 'rest', mode: 'once' }); a = B.next(s4, 'grinder'); ok(a.type === 'rest' && a.ms === 60000, '쉬기 (한 번 = 1분)');
+  s4.order = B.normOrder({ type: 'money' }); a = B.next(s4, 'saver'); ok(['optimize', 'odds', 'shop', 'ai', 'pvp', 'bet'].includes(a.type), `최적으로 돈 모으기 → 학습형 판단 (${a.type})`);
+  ok(B.orderLabel(B.normOrder({ type: 'packs', n: 3, mode: 'once' })) === '🃏 팩 3개 사기 · 한 번', B.orderLabel(B.normOrder({ type: 'packs', n: 3, mode: 'once' }))); }
+
 console.log(fail ? `\n실패 ${fail}개` : '\n모두 통과');
 process.exit(fail ? 1 : 0);

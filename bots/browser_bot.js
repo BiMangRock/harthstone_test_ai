@@ -31,29 +31,85 @@ const CURSOR_JS = name => `(() => { if (window.__botCursor) return; const add = 
   addEventListener('mousedown', () => { c.style.transform = 'scale(.7)'; }, true); addEventListener('mouseup', () => { c.style.transform = ''; }, true); };
   if (document.body) add(); else addEventListener('DOMContentLoaded', add); })()`;
 
+// 입력 차단막: 진짜 마우스·키보드·터치 입력은 페이지에 닿기 전에(창 맨 앞, 캡처 단계) 버린다.
+//  - 봇의 가상 마우스는 움직이기 직전에 '지나갈 좌표'를 알려 준다(allow). 그 좌표의 마우스 이벤트만 통과한다.
+//    → 봇이 누르는 순간 진짜 마우스가 다른 곳에 있어도, 진짜 마우스의 이벤트는 좌표가 달라서 버려진다.
+//  - 키보드는 봇이 글자를 칠 때만 잠깐 연다(keys).
+//  - 「내가 조작」(manual) 이면 차단을 풀고 표시를 바꾼다. 봇은 그동안 멈춘다.
+//  - 크롬의 Input.setIgnoreInputEvents 는 봇의 가상 입력까지 막아서 쓸 수 없다 (직접 확인함).
+const GATE_JS = `(() => { if (window.__botGate) return;
+  const G = window.__botGate = { pts: [], until: 0, keysUntil: 0, manual: false, blocked: 0 };
+  const MOUSE = new Set(['mousemove','mousedown','mouseup','click','dblclick','contextmenu','auxclick','mouseover','mouseout','mouseenter','mouseleave',
+    'pointermove','pointerdown','pointerup','pointerover','pointerout','pointerenter','pointerleave','pointercancel','pointerrawupdate','wheel',
+    'dragstart','drag','dragend','dragenter','dragover','dragleave','drop']);
+  const OTHER = ['keydown','keyup','keypress','beforeinput','touchstart','touchmove','touchend','touchcancel','selectstart'];
+  const near = e => { if (Date.now() > G.until) return false; const x = e.clientX, y = e.clientY; for (const p of G.pts) if (Math.abs(p[0] - x) <= 1.5 && Math.abs(p[1] - y) <= 1.5) return true; return false; };
+  let badge = null, flashT = 0;
+  const paint = () => { if (!badge) return;
+    badge.textContent = G.manual ? '🖐 직접 조작 중 · 봇 일시정지' : '🤖 봇이 조작 중 · 마우스 입력 무시됨';
+    badge.style.background = G.manual ? 'rgba(0,120,40,.85)' : 'rgba(20,20,20,.72)';
+    document.documentElement.classList.toggle('__botLocked', !G.manual); };
+  const flash = () => { if (!badge || G.manual || Date.now() - flashT < 600) return; flashT = Date.now(); badge.style.outline = '2px solid #ff5050'; setTimeout(() => { if (badge) badge.style.outline = ''; }, 350); };
+  const block = e => {
+    if (G.manual) return;
+    if (MOUSE.has(e.type) ? near(e) : (e.type.startsWith('key') || e.type === 'beforeinput') && Date.now() < G.keysUntil) return;
+    e.stopImmediatePropagation(); if (e.cancelable) e.preventDefault(); G.blocked++; if (e.type === 'mousedown' || e.type === 'keydown' || e.type === 'touchstart') flash();
+  };
+  for (const t of [...MOUSE, ...OTHER]) window.addEventListener(t, block, { capture: true, passive: false });
+  G.allow = (pts, ms) => { G.pts = pts; G.until = Date.now() + (ms || 4000); };
+  G.keys = ms => { G.keysUntil = Date.now() + ms; };
+  G.setManual = on => { G.manual = !!on; paint(); };
+  const add = () => { if (badge) return;
+    const st = document.createElement('style'); st.textContent = 'html.__botLocked, html.__botLocked * { cursor: not-allowed !important; }'; document.head ? document.head.appendChild(st) : document.documentElement.appendChild(st);
+    badge = document.createElement('div'); badge.id = '__botBadge';
+    badge.style.cssText = 'position:fixed;top:6px;left:50%;transform:translateX(-50%);z-index:2147483646;pointer-events:none;font:600 12px sans-serif;color:#fff;padding:3px 12px;border-radius:999px;box-shadow:0 1px 4px rgba(0,0,0,.4);white-space:nowrap;transition:outline .1s';
+    document.body.appendChild(badge); paint(); };
+  if (document.body) add(); else addEventListener('DOMContentLoaded', add);
+})()`;
+
 class BrowserBot {
-  constructor({ base, account, persona = 'collector', metrics, planner, browser, headed = true, speed = 'human', pilot = 'rl_dqn_best', thumbs = true, maxGames = Infinity, queueTimeoutMs = 90000 }) {
+  constructor({ base, account, persona = 'collector', metrics, planner, browser, headed = true, speed = 'human', pilot = 'rl_dqn_best', thumbs = true, maxGames = Infinity, queueTimeoutMs = 90000, order = null, onOrderDone = null }) {
     this.base = base.replace(/\/$/, ''); this.account = account; this.name = account.nickname || account.username; this.persona = persona;
     this.metrics = metrics; this.planner = planner; this.browser = browser; this.headed = headed; this.speed = speed; this.pilotName = pilot;
     this.thumbs = thumbs; this.maxGames = maxGames; this.queueTimeoutMs = queueTimeoutMs;
     this.viewport = arguments[0].viewport || { width: 1280, height: 720 };   // 창 크기 (작은 화면 시험: --viewport=900x560)
-    this.running = false; this.paused = false; this.fallbacks = 0; this.clicks = 0; this.st = B.newState({ rng: Math.random }); this.mouse = { x: 640, y: 360 };
+    this.running = false; this.paused = false; this.manual = false; this.fallbacks = 0; this.clicks = 0; this.st = B.newState({ rng: Math.random }); this.mouse = { x: 640, y: 360 };
+    this.order = order; this.st.order = order; this.onOrderDone = onOrderDone;
   }
+  // 「내가 조작」: 차단을 풀고 봇은 멈춘다. 끄면 차단을 다시 걸고 이어서 한다
+  async setManual(on) {
+    this.manual = !!on; this.status(on ? 'manual' : (this.state === 'manual' ? 'idle' : this.state));
+    this.ev('manual', on ? '🖐 직접 조작 시작 · 봇 일시정지 · 마우스 입력 받음' : '🤖 직접 조작 끝 · 봇이 다시 조작 (마우스 입력 무시)');
+    await this.applyGate();
+  }
+  applyGate() { return this.page ? this.page.evaluate(m => window.__botGate && window.__botGate.setManual(m), this.manual).catch(() => {}) : Promise.resolve(); }
+  setOrder(order) { this.order = order || null; this.st.order = this.order; this.status(this.state || 'idle'); }
+  // 일시정지·직접 조작 중이면 여기서 기다린다 (판 도중에도)
+  async hold() { if (!(this.paused || this.manual)) return; const was = this.state; while (this.running && (this.paused || this.manual)) { this.status(this.manual ? 'manual' : 'paused'); await sleep(400); } if (this.running) this.status(was); }
   ev(kind, text) { if (this.metrics) this.metrics.event(this.name, kind, text); B.note(this.st, kind, text); }
   status(state, extra = {}) {
+    if (state !== 'manual' && state !== 'paused') this.state = state;
     if (!this.metrics) return; const s = this.st;
-    this.metrics.bot(this.name, { kind: 'browser', persona: B.PERSONAS[this.persona] ? `${B.PERSONAS[this.persona].icon} ${B.PERSONAS[this.persona].label}` : this.persona, state, gold: s.gold, dust: s.dust, games: s.games, wins: s.wins, packs: s.packs,
+    this.metrics.bot(this.name, { kind: 'browser', username: this.account.username, manual: this.manual, order: B.orderLabel(this.order), persona: B.PERSONAS[this.persona] ? `${B.PERSONAS[this.persona].icon} ${B.PERSONAS[this.persona].label}` : this.persona, state, gold: s.gold, dust: s.dust, games: s.games, wins: s.wins, packs: s.packs,
       cards: s.collection ? s.collection.size() : 0, clicks: this.clicks, fallbacks: this.fallbacks, ...extra });
   }
   // ---------- 마우스 ----------
   async moveTo(x, y) {
+    await this.hold();
     const p = this.page, from = { ...this.mouse }, steps = this.speed === 'instant' ? 2 : 14 + Math.floor(Math.random() * 10);
+    x = Math.round(x); y = Math.round(y);
     const cx = (from.x + x) / 2 + (Math.random() - 0.5) * 160, cy = (from.y + y) / 2 + (Math.random() - 0.5) * 120;   // 곡선(2차 베지어)
+    const pts = [[from.x, from.y]];
     for (let i = 1; i <= steps; i++) { const t = i / steps, e = t * t * (3 - 2 * t);
-      const bx = (1 - e) * (1 - e) * from.x + 2 * (1 - e) * e * cx + e * e * x, by = (1 - e) * (1 - e) * from.y + 2 * (1 - e) * e * cy + e * e * y;
-      await p.mouse.move(bx, by); if (this.speed === 'human') await sleep(8 + Math.random() * 10); }
+      pts.push([Math.round((1 - e) * (1 - e) * from.x + 2 * (1 - e) * e * cx + e * e * x), Math.round((1 - e) * (1 - e) * from.y + 2 * (1 - e) * e * cy + e * e * y)]); }
+    pts[pts.length - 1] = [x, y];
+    await this.allow(pts, steps * 30 + 4000);                                          // 이 좌표들만 통과 (진짜 마우스는 무시)
+    for (const [bx, by] of pts.slice(1)) { await p.mouse.move(bx, by); if (this.speed === 'human') await sleep(8 + Math.random() * 10); }
     this.mouse = { x, y };
   }
+  allow(pts, ms) { return this.page.evaluate(([pts, ms]) => window.__botGate && window.__botGate.allow(pts, ms), [pts, ms]).catch(() => {}); }
+  async typeText(text, delay) { await this.hold(); await this.page.evaluate(ms => window.__botGate && window.__botGate.keys(ms), 1500 + String(text).length * (delay + 60)).catch(() => {}); await this.page.keyboard.type(text, { delay }); }
+  async press(key) { await this.page.evaluate(() => window.__botGate && window.__botGate.keys(1500)).catch(() => {}); await this.page.keyboard.press(key); }
   // 화면 밖(작은 창·긴 메뉴)이면 먼저 보이게 스크롤한다. 사람처럼 휠로 굴린 뒤, 그래도 안 보이면 scrollIntoView
   async ensureVisible(loc) {
     const vp = this.page.viewportSize() || { width: 1280, height: 720 };
@@ -61,7 +117,7 @@ class BrowserBot {
     const inView = b => b.y >= 0 && b.y + Math.min(b.height, 40) <= vp.height && b.x >= 0 && b.x + Math.min(b.width, 40) <= vp.width;
     for (let k = 0; k < 6 && !inView(box); k++) {                                     // 휠: 요소 쪽으로 몇 번 굴린다 (커서는 화면 가운데)
       const dy = box.y < 0 ? Math.max(-500, box.y - 80) : Math.min(500, box.y + box.height - vp.height + 80);
-      await this.moveTo(vp.width / 2, vp.height / 2); await this.page.mouse.wheel(0, dy); await sleep(this.speed === 'human' ? 180 : 40);
+      await this.moveTo(vp.width / 2, vp.height / 2); await this.allow([[this.mouse.x, this.mouse.y]], 2000); await this.page.mouse.wheel(0, dy); await sleep(this.speed === 'human' ? 180 : 40);
       box = await loc.boundingBox().catch(() => null); if (!box) return null;
     }
     if (!inView(box)) { await loc.scrollIntoViewIfNeeded({ timeout: 1500 }).catch(() => {}); await sleep(120); box = await loc.boundingBox().catch(() => null); }
@@ -71,6 +127,7 @@ class BrowserBot {
     const box = await this.ensureVisible(loc); if (!box) return false;
     const x = box.x + box.width * (0.35 + Math.random() * 0.3), y = box.y + box.height * (0.35 + Math.random() * 0.3);
     await this.moveTo(x, y); if (this.speed === 'human') await sleep(60 + Math.random() * 140);
+    await this.allow([[this.mouse.x, this.mouse.y]], 3000);
     await this.page.mouse.down(); await sleep(40 + Math.random() * 60); await this.page.mouse.up(); this.clicks++;
     return true;
   }
@@ -107,14 +164,15 @@ class BrowserBot {
     this.running = true; this.status('login');
     try {
       const ctx = this.ctx = await this.browser.newContext({ viewport: this.viewport, locale: 'ko-KR' });
-      await ctx.addInitScript(CURSOR_JS(this.name));
+      await ctx.addInitScript(GATE_JS); await ctx.addInitScript(CURSOR_JS(this.name));
       this.page = await ctx.newPage();
+      this.page.on('load', () => this.applyGate());                                  // 새로 고침해도 직접 조작 상태 유지
       this.page.on('dialog', d => d.dismiss().catch(() => {}));
       await this.login();
       if (this.thumbs && this.metrics) this.thumbTimer = setInterval(() => this.page.screenshot({ type: 'jpeg', quality: 45, scale: 'css' }).then(b => this.metrics.thumb(this.name, b.toString('base64'))).catch(() => {}), 2000);
       await this.readState(); this.ev('login', `화면 접속 · 골드 ${this.st.gold}`);
       while (this.running && this.st.games < this.maxGames) {
-        if (this.paused) { this.status('paused'); await sleep(500); continue; }
+        if (this.paused || this.manual) { await this.hold(); continue; }
         await this.step(); await sleep(think(this.speed, { legal: [] }) / 2);
       }
       this.status('stopped');
@@ -125,8 +183,8 @@ class BrowserBot {
   async login() {
     const p = this.page; await p.goto(this.base + '/login.html', { waitUntil: 'domcontentloaded' });
     if (!/login/.test(p.url())) return this.ready();
-    await this.click(SEL.login.user); await p.keyboard.type(this.account.username, { delay: this.speed === 'human' ? 70 : 5 });
-    await this.click(SEL.login.pass); await p.keyboard.type(this.account.password, { delay: this.speed === 'human' ? 60 : 5 });
+    await this.click(SEL.login.user); await this.typeText(this.account.username, this.speed === 'human' ? 70 : 5);
+    await this.click(SEL.login.pass); await this.typeText(this.account.password, this.speed === 'human' ? 60 : 5);
     await this.click(SEL.login.go);
     await p.waitForURL(u => !/login/.test(String(u)), { timeout: 15000 });
     await this.ready();
@@ -136,14 +194,19 @@ class BrowserBot {
 
   async step() {
     await this.readState();
-    const a = B.next(this.st, this.persona);
+    const a = B.next(this.st, this.persona), g0 = this.st.games;
+    if (a.why && a.order) this.status(this.state, { last: a.why });
     try {
-      if (a.type === 'shop') return await this.doShop(a.advice);
-      if (a.type === 'optimize') return await this.doOptimize(a.opt);
-      if (a.type === 'odds') { this.status('thinking'); this.st.odds = await this.planner.odds(this.st.deck); this.st.oddsKey = D.deckKey(this.st.deck); return; }
-      if (a.type === 'pvp') return await this.doPvp();
-      return await this.doAi(a.type === 'bet' ? a : null);
+      if (a.type === 'shop') await this.doShop(a.advice);
+      else if (a.type === 'optimize') await this.doOptimize(a.opt);
+      else if (a.type === 'odds') { this.status('thinking'); this.st.odds = await this.planner.odds(this.st.deck); this.st.oddsKey = D.deckKey(this.st.deck); }
+      else if (a.type === 'rest') { const o = this.order; this.status('idle', { last: '💤 쉬는 중 (지시)' }); const t = Date.now(); while (this.running && Date.now() - t < a.ms && this.order === o) await sleep(500); }
+      else if (a.type === 'pvp') await this.doPvp();
+      else await this.doAi(a.type === 'bet' ? a : null);
     } catch (e) { this.ev('error', `${a.type}: ${e.message}`); await this.toMenu(); await sleep(1500); }
+    const msg = B.afterStep(this.st, a, { played: this.st.games > g0 });
+    if (this.st.order && this.st.order !== this.order) this.order = this.st.order;
+    if (msg) { this.order = null; this.ev('order', msg); if (this.onOrderDone) this.onOrderDone(this); this.status(this.state); }
   }
 
   // ---------- 상점 ----------
@@ -203,7 +266,7 @@ class BrowserBot {
       if (!(await this.click(SEL.btnBet))) await this.fallback('배팅 모드', `openBetScreen()`);
       await sleep(400);
       if (!(await this.click(SEL.tier(bet.tier)))) await this.fallback('배당 고르기', `(() => { betTier = ${bet.tier}; refreshBetUI(); })()`);
-      if (await this.click(SEL.betInput)) { await this.page.keyboard.press('Control+A'); await this.page.keyboard.type(String(bet.bet), { delay: 60 }); }
+      if (await this.click(SEL.betInput)) { await this.press('Control+A'); await this.typeText(String(bet.bet), 60); }
       else await this.fallback('금액 입력', `(() => { document.getElementById('betInput').value = ${bet.bet}; refreshBetUI(); })()`);
       await sleep(300);
       this.ev('bet', bet.reason);
@@ -246,6 +309,7 @@ class BrowserBot {
   async playBattle() {
     const pilot = getBot(this.pilotName).bot, t0 = Date.now(); let mullDone = false, stuck = 0;
     while (this.running && Date.now() - t0 < 30 * 60 * 1000) {
+      await this.hold();
       const b = await this.battle();
       if (!b) { await sleep(500); continue; }
       if (b.mull && !mullDone) { mullDone = true; await this.doMulligan(b); continue; }
@@ -302,7 +366,7 @@ class BrowserBot {
       const i = v.me.hand.findIndex(c => c.id === a.cardId), card = v.me.hand[i]; if (i < 0) return false;
       if (!(await go(p.locator(SEL.hand).nth(i)))) return false; await sleep(300);
       if (card.type !== 'spell' && v.me.board.length) {                                // 하수인: 놓을 자리 (오른쪽 끝)
-        const z = await this.ensureVisible(p.locator(SEL.myZone).first()); if (z) { await this.moveTo(z.x + z.width - 20, z.y + z.height / 2); await p.mouse.down(); await p.mouse.up(); this.clicks++; await sleep(300); }
+        const z = await this.ensureVisible(p.locator(SEL.myZone).first()); if (z) { await this.moveTo(z.x + z.width - 20, z.y + z.height / 2); await this.allow([[this.mouse.x, this.mouse.y]], 3000); await p.mouse.down(); await p.mouse.up(); this.clicks++; await sleep(300); }
       }
       if (a.target) { await sleep(200); await go(this.targetLoc(a.target, b)); }
       return this.waitChange(b, 2500);
@@ -333,7 +397,7 @@ async function check(base, account, { headed = false } = {}) {
   return { selectors: sel, globals: glob, buttons: texts };
 }
 
-module.exports = { BrowserBot, SEL, check, launchBrowser };
+module.exports = { BrowserBot, SEL, check, launchBrowser, GATE_JS };
 
 if (require.main === module) {
   const o = Object.fromEntries(process.argv.slice(2).filter(a => a.startsWith('--')).map(a => { const [k, v] = a.slice(2).split('='); return [k, v ?? true]; }));

@@ -16,6 +16,8 @@ const { SocketBot } = require('../bots/socket_bot.js');
 const Accounts = require('../bots/accounts.js');
 const { SCENARIOS, runScenario } = require('./scenarios.js');
 const { PERSONA_IDS } = require('../sim/brain.js');
+const B = require('../sim/brain.js');
+const Orders = require('../bots/orders.js');
 
 async function startRunner(o = {}) {
   const base = require('../bots/api.js').normBase(o.server || process.env.GAME_SERVER || 'http://localhost:3000');
@@ -49,7 +51,9 @@ async function startRunner(o = {}) {
       if (!persona) { const sv = require('../bots/socket_bot.js').loadBotState(acc.username); persona = sv && sv.persona; }
       if (!persona || (o.personas && !personas.includes(persona))) persona = personas[pIdx++ % personas.length];
       if (acc.persona !== persona) { acc.persona = persona; Accounts.setPersona(acc.username, persona); }
-      const common = { base, account: acc, persona, metrics, planner, speed: o.speed || 'human', maxGames: session || (o.games ? +o.games : Infinity), queueTimeoutMs: o.queueTimeout ? +o.queueTimeout * 1000 : 90000 };
+      const order = Orders.get(acc.username);
+      const onOrderDone = () => Orders.set(acc.username, null);                     // '한 번' 지시가 끝나면 지운다
+      const common = { order, onOrderDone, base, account: acc, persona, metrics, planner, speed: o.speed || 'human', maxGames: session || (o.games ? +o.games : Infinity), queueTimeoutMs: o.queueTimeout ? +o.queueTimeout * 1000 : 90000 };
       let bot;
       if (kind === 'browser') { const { BrowserBot } = require('../bots/browser_bot.js'); const vp = /^(\d+)x(\d+)$/.exec(String(o.viewport || '')); bot = new BrowserBot({ ...common, browser: await getBrowser(), headed: !!o.headed, viewport: vp ? { width: +vp[1], height: +vp[2] } : undefined }); }
       else bot = new SocketBot(common);
@@ -59,7 +63,8 @@ async function startRunner(o = {}) {
         if (onEnd) { bots.delete(name); used.delete(acc.username); onEnd(bot, bot.state === 'error' ? 'error' : 'done', acc); }
         else if (!bot.running) metrics.bot(name, { state: 'stopped' });
       });
-      log(`+ ${kind} 봇 ${bot.name} (${persona})`);
+      log(`+ ${kind} 봇 ${bot.name} (${persona})${order ? ' · 지시 ' + B.orderLabel(order) : ''}`);
+      if (order) metrics.event(bot.name, 'order', `📣 지시 이어서: ${B.orderLabel(order)}`);
       await new Promise(r => setTimeout(r, o.stagger ? +o.stagger : 1200));          // 한꺼번에 몰리지 않게 조금씩
     }
   }
@@ -67,7 +72,22 @@ async function startRunner(o = {}) {
     const list = names ? [...bots.values()].filter(b => names.includes(b.account.username) || names.includes(b.bot.name)) : [...bots.values()].slice(-n);
     for (const b of list) { await b.bot.stop(); bots.delete(b.bot.name); used.delete(b.account.username); metrics.dropBot(b.bot.name); log(`- 봇 ${b.bot.name}`); }
   }
-  const pause = on => { for (const b of bots.values()) b.bot.paused = on; };
+  const pause = on => { for (const b of bots.values()) b.bot.paused = on; };   // 직접 조작 중인 봇은 manual 로 따로 멈춰 있다
+  const findRun = names => [...bots.values()].filter(b => names.includes(b.account.username) || names.includes(b.bot.name));
+  // 지시: 저장(다음 접속에도) + 실행 중이면 다음 행동부터
+  function giveOrder(names, raw) {
+    const order = B.normOrder(raw), label = order ? B.orderLabel(order) : '🔄 자동 (성격대로)';
+    for (const u of names) {
+      const a = all.find(x => x.username === u || x.nickname === u); if (!a) continue;
+      Orders.set(a.username, order);
+      const run = findRun([a.username])[0];
+      if (run) { run.bot.setOrder(order); metrics.event(run.bot.name, 'order', `📣 지시: ${label}`); }
+      else metrics.event(a.nickname || a.username, 'order', `📣 지시 저장 (다음 접속 때): ${label}`);
+    }
+  }
+  async function setManual(names, on) {
+    for (const b of findRun(names)) { if (b.kind !== 'browser') { metrics.event(b.bot.name, 'manual', '소켓 봇은 화면이 없어 직접 조작할 수 없습니다'); continue; } await b.bot.setManual(on); }
+  }
   async function stopAll() { auto.stop(); await Promise.all([...bots.values()].map(b => b.bot.stop())); for (const b of bots.values()) used.delete(b.account.username); bots.clear(); log('전체 정지'); }
   let rot = 0;   // 시나리오마다 다른 계정을 쓰도록 돌려 가며 (골드를 쓴 계정이 다음 시나리오에 또 걸리지 않게)
   const scenarioCtx = () => ({ base, metrics, free: () => freeAccounts().length, stormSize: +(o.storm || 8),
@@ -122,6 +142,7 @@ async function startRunner(o = {}) {
   const clients = new Set();
   const snap = () => ({ ...metrics.snapshot(), auto: auto.info(),
     accounts: all.map(a => ({ username: a.username, nickname: a.nickname, persona: a.persona || '', online: used.has(a.username), restUntil: resting.get(a.username) || 0 })),
+    orders: Object.fromEntries(Object.entries(Orders.load()).map(([u, o]) => [u, { ...o, label: B.orderLabel(o) }])),
     personas: Object.fromEntries(Object.entries(require('../sim/brain.js').PERSONAS).map(([k, v]) => [k, { label: v.label, icon: v.icon, desc: v.desc }])), server: base, planner: { waiting: planner.waiting, running: planner.running }, freeAccounts: freeAccounts().length, scenariosList: SCENARIOS.map(s => ({ id: s.id, title: s.title, expect: s.expect })) });
   const tick = setInterval(() => { const d = 'data: ' + JSON.stringify(snap()) + '\n\n'; for (const c of clients) c.write(d); }, 1000);
   const body = req => new Promise(r => { let s = ''; req.on('data', c => { s += c; }); req.on('end', () => { try { r(JSON.parse(s || '{}')); } catch (_) { r({}); } }); });
@@ -142,6 +163,8 @@ async function startRunner(o = {}) {
           for (const u of names || []) { const a = all.find(x => x.username === u); if (!a) continue; a.persona = b.persona; Accounts.setPersona(u, b.persona);
             const run = [...bots.values()].find(x => x.account.username === u); if (run) { run.bot.persona = b.persona; metrics.event(run.bot.name, 'persona', `성격 → ${require('../sim/brain.js').PERSONAS[b.persona].label}`); } }
         }
+        else if (b.cmd === 'order') giveOrder(names || [], b.order || {});
+        else if (b.cmd === 'manual') await setManual(names || [], !!b.on);
         else if (b.cmd === 'pause') pause(true); else if (b.cmd === 'resume') pause(false);
         else if (b.cmd === 'stop') await stopAll();
         res.writeHead(200, { 'Content-Type': 'application/json' }); return res.end('{"ok":true}');
@@ -162,7 +185,7 @@ async function startRunner(o = {}) {
   else if (+o.socket) await add('socket', +o.socket);
   if (+o.browser) await add('browser', +o.browser);
   return {
-    metrics, planner, bots, add, remove, stopAll, port: server.address().port, scenario: id => runScenario(id, scenarioCtx()),
+    metrics, planner, bots, add, remove, stopAll, giveOrder, setManual, port: server.address().port, scenario: id => runScenario(id, scenarioCtx()),
     auto,
     async close() { auto.stop(); clearInterval(tick); await stopAll(); for (const c of clients) c.end(); server.close(); planner.close(); if (browser) await browser.close().catch(() => {}); },
   };

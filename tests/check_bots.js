@@ -7,6 +7,7 @@ const path = require('node:path');
 const fs = require('node:fs');
 process.env.BOT_ACCOUNTS = path.join(os.tmpdir(), `card_bots_accounts_${process.pid}.json`);
 process.env.BOT_STATE_DIR = path.join(os.tmpdir(), `card_bots_state_${process.pid}`);   // 실제 bots\state 를 건드리지 않게
+process.env.BOT_ORDERS = path.join(os.tmpdir(), `card_bots_orders_${process.pid}.json`);
 const { createMock } = require('./mock_server.js');
 const Accounts = require('../bots/accounts.js');
 const { startRunner } = require('../demo/runner.js');
@@ -23,7 +24,11 @@ const nBots = +(process.argv[2] || 4), games = +(process.argv[3] || 3);
   ok(made === 12, `가입 ${made}개 · 13번째부터 429 로 멈춤`);
   for (const u of mock.users.values()) u.wallet.gold = 600;                        // 시나리오용 골드 (실제 서버에서는 개발자 골드 도구로)
 
-  console.log(`2) 소켓 봇 ${nBots}명 × ${games}판 (빠른 속도)`);
+  // 지시: 1·2번 봇 = 유저 대전만 계속, 3번 = 팩 2개 사고 원래대로, 4번 = 중급2 배팅 한 번
+  const Orders = require('../bots/orders.js'), B = require('../sim/brain.js'), accs = Accounts.load();
+  const plan = [{ type: 'pvp', mode: 'keep' }, { type: 'pvp', mode: 'keep' }, { type: 'packs', n: 2, mode: 'once' }, { type: 'bet', ai: 'mid', mode: 'once' }];
+  plan.slice(0, nBots).forEach((o, i) => Orders.set(accs[i].username, B.normOrder(o)));
+  console.log(`2) 소켓 봇 ${nBots}명 × ${games}판 (빠른 속도) · 지시: ${plan.slice(0, nBots).map(o => B.orderLabel(B.normOrder(o))).join(' / ')}`);
   const t0 = Date.now();
   const run = await startRunner({ server: base, socket: nBots, speed: 'fast', budget: 'light', quiet: true, port: 0, games, queueTimeout: 15, stagger: 150, personas: 'learner,gambler,collector,saver', workers: 2 });
   const bots = [...run.bots.values()].map(b => b.bot);
@@ -37,7 +42,12 @@ const nBots = +(process.argv[2] || 4), games = +(process.argv[3] || 3);
   ok(s.totals.s5xx === 0, '서버 오류·연결 실패 0');
   const srvGold = bots.map(b => [...mock.users.values()].find(u => u.username === b.account.username).wallet.gold);
   ok(bots.every((b, i) => b.st.gold === srvGold[i]), '봇이 아는 골드 = 서버 골드 (' + srvGold.join(', ') + ')');
-  const feed = s.feed.filter(e => ['shop', 'deck', 'bet'].includes(e.kind)).slice(-8);
+  const kinds = b => new Set(b.st.log.filter(l => ['pvp', 'ai', 'bet'].includes(l.kind) && /승|패|무/.test(l.text)).map(l => l.kind));
+  if (nBots >= 2) ok(bots.slice(0, 2).every(b => [...kinds(b)].every(k => k === 'pvp') && Orders.get(b.account.username)), `유저 대전 지시(계속): 유저 대전만 하고 지시가 남음 (${bots.slice(0, 2).map(b => [...kinds(b)].join(',')).join(' / ')})`);
+  if (nBots >= 3) ok(bots[2].st.packs >= 2 && !Orders.get(bots[2].account.username) && bots[2].st.log.some(l => l.kind === 'order'), `팩 2개 지시(한 번): 팩 ${bots[2].st.packs}개 · 끝나고 자동으로`);
+  if (nBots >= 4) ok(kinds(bots[3]).has('bet') && !Orders.get(bots[3].account.username), `배팅 지시(한 번): 배팅 후 자동으로 (${[...kinds(bots[3])].join(',')})`);
+  ok(s.feed.some(e => e.kind === 'order' && /지시 이어서/.test(e.text)), '사건 기록에 📣 지시가 남음');
+  const feed = s.feed.filter(e => ['shop', 'deck', 'bet', 'order'].includes(e.kind)).slice(-10);
   feed.forEach(e => console.log(`     [${e.who}] ${e.kind}: ${e.text}`));
   await run.stopAll();
 
@@ -47,7 +57,7 @@ const nBots = +(process.argv[2] || 4), games = +(process.argv[3] || 3);
     const r = await run.scenario(sc.id);
     ok(r.pass && !r.skip, `${r.title}: ${r.lines.join(' / ')}`);
   }
-  await run.close(); mock.close(); fs.rmSync(process.env.BOT_ACCOUNTS, { force: true }); fs.rmSync(process.env.BOT_STATE_DIR, { recursive: true, force: true });
+  await run.close(); mock.close(); fs.rmSync(process.env.BOT_ACCOUNTS, { force: true }); fs.rmSync(process.env.BOT_STATE_DIR, { recursive: true, force: true }); fs.rmSync(process.env.BOT_ORDERS, { force: true });
   console.log(fail ? `\n실패 ${fail}개` : '\n모두 통과');
   process.exit(fail ? 1 : 0);
 })().catch(e => { console.error('오류:', e.stack || e.message); process.exit(1); });
