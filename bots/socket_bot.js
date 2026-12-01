@@ -183,34 +183,29 @@ class SocketBot {
     Meta.record(this.account.username, { name: this.name, deck: this.st.deck, heroPower: this.st.heroPower });
   }
 
-  // ---------- AI 대전 · 배팅 (화면과 같은 순서로 지갑 저장) ----------
+  // ---------- AI 대전 · 배팅 (게임 서버 v179: 판 번호를 받고, 끝나면 서버가 정산) ----------
   async doLocal(kind, plan) {
     const w = { ...(this.api.wallet || this.st.wallet) };
-    if (w.poolDay !== dayKey()) { w.pool = R.ECON.POOL_START; w.poolDay = dayKey(); }
     let mods = {}, cheatIds = [];
+    if (kind === 'bet' && plan.bet > w.gold) return;
+    const diff = kind === 'bet' && plan.ai === 'hard' ? 'hard' : 'normal2';
+    const st = await this.api.aiStart(kind === 'bet' ? { difficulty: diff, mode: 'bet', bet: plan.bet, tier: plan.tier } : { difficulty: diff, mode: 'normal' });   // 배팅금은 서버가 바로 뺀다 (도중에 나가면 몰수)
+    if (!st.ok) { this.ev(kind, `판 시작 거부 ${st.status}: ${st.data.error || ''} → 다시 불러옴`); return this.load(); }
+    const ticket = st.data.id;
     if (kind === 'bet') {
-      if (plan.bet > w.gold) return;
-      const placed = { ...w, gold: w.gold - plan.bet, bet: plan.bet };
-      const r = await this.api.putWallet(placed);                                     // 시작할 때 차감·저장 (도중에 나가면 몰수)
-      if (!r.ok) { this.ev('bet', `배팅 저장 실패 ${r.status} → 다시 불러옴`); return this.load(); }
-      const roll = R.rollBetCheats(plan.tier, plan.ai); mods = roll.mods; cheatIds = roll.list.map(c => c.id);
+      const roll = st.data.roll || { mods: {}, list: [] }; mods = roll.mods || {}; cheatIds = roll.list.map(c => c.id);   // 상대 특성은 서버가 뽑는다
       this.ev('bet', `${plan.reason}${roll.list.length ? ` · 치트 ${roll.list.length}개: ` + roll.list.slice(0, 6).map(c => c.name).join(', ') + (roll.list.length > 6 ? ' …' : '') : ''}`);
       if (this.metrics) this.metrics.econ.goldBet += plan.bet;
     }
     this.status(kind, { last: kind === 'bet' ? `${plan.ai === 'hard' ? '상급' : '중급2'} 배팅 ${plan.bet}G ${plan.tier}%` : 'AI 대전 (중급2)' });
     const g = await playLocal({ heroPower: this.st.heroPower, pilot: this.pilotName, ai: kind === 'bet' && plan.ai === 'hard' ? 'rl_dqn_best' : this.ai, deck: this.st.deck, mods, cheatIds, speed: this.speed, stop: () => !this.running });
-    if (!g) return;
-    const cur = { ...(this.api.wallet || w) };
-    let pay = 0, next = { ...cur };
-    if (kind === 'bet') { pay = R.betPayout(plan.bet, plan.tier, g.result); next = { ...cur, gold: cur.gold + pay, bet: 0 }; }
-    else {
-      const pool = cur.poolDay === dayKey() ? cur.pool : R.ECON.POOL_START;
-      if (g.result === 1) { pay = Math.round(R.clampPool(pool)); next = { ...cur, gold: cur.gold + pay, pool: R.clampPool(pool * R.ECON.POOL_UP), poolDay: dayKey() }; }
-      else if (g.result === 0) next = { ...cur, pool: R.clampPool(pool * R.ECON.POOL_DOWN), poolDay: dayKey() };
-    }
-    const r = await this.api.putWallet(next);
-    if (!r.ok) { this.ev(kind, `결과 저장 실패 ${r.status}`); await this.load(); }
-    const rep = await this.api.reportGame(g.stats, g.beaten);                         // 퀘스트·특성 도감 (서버가 골드를 더 줄 수 있음)
+    if (!g) return;                                                                   // 도중에 멈춤 → 판은 다음 시작 때 서버가 무효로 한다
+    if (g.result === 1 && this.st) this.status(kind, { last: '결과 확인 중 (서버 최소 시간)' });
+    const fin = await this.api.aiFinish(ticket, g.result === 1 ? 'me' : g.result === 0 ? 'opp' : 'draw', { stop: () => !this.running });
+    if (!fin.ok) { this.ev(kind, `결과 저장 실패 ${fin.status}: ${fin.data.error || ''}`); await this.load(); }
+    const pay = fin.ok && fin.data.summary ? fin.data.summary.payout : 0;               // 서버가 계산한 지급액 (배팅은 건 금액 포함)
+    const next = this.api.wallet || w;
+    const rep = fin.ok ? await this.api.reportGame(g.stats, g.beaten, 'ai:' + ticket) : null;   // 퀘스트·특성 도감 (서버가 골드를 더 줄 수 있음)
     if (rep && rep.ok) B.takeProgress(this.st, rep.data);
     GameLog.record({ u: this.account.username, kind, ai: kind === 'bet' ? plan.ai || 'mid' : 'mid', n: cheatIds.length, s: B.deckStrength(this.st), hp: this.st.heroPower || null, r: g.result });
     B.afterGame(this.st, kind, g.result, 0); this.st.gold = (this.api.wallet || next).gold;
@@ -306,7 +301,7 @@ class SocketBot {
     const won = !!result.youWon;
     stats.wins = won ? 1 : 0;
     await this.api.save();                                                            // 보상은 서버가 지갑에 넣었다 → 새 rev 받기
-    const rep = await this.api.reportGame(stats, []); if (rep && rep.ok) B.takeProgress(this.st, rep.data);
+    const rep = await this.api.reportGame(stats, [], 'pvp:' + matchId); if (rep && rep.ok) B.takeProgress(this.st, rep.data);
     GameLog.record({ u: this.account.username, kind: 'pvp', ai: 'mid', n: 0, s: B.deckStrength(this.st), hp: this.st.heroPower || null, r: won ? 1 : result.draw ? 0.5 : 0, rank: ranked ? 1 : 0 });
     B.afterGame(this.st, 'pvp', won ? 1 : result.draw ? 0.5 : 0, 0); this.st.gold = this.api.wallet.gold;
     if (this.metrics) { this.metrics.game('pvp', won); this.metrics.econ.goldWon += result.reward || 0; }

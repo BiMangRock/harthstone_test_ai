@@ -140,7 +140,13 @@ async function startRunner(o = {}) {
   // ---------- 대시보드 서버 ----------
   const html = fs.readFileSync(path.join(__dirname, 'dashboard.html'), 'utf8');
   const clients = new Set();
-  const snap = () => ({ ...metrics.snapshot(), auto: auto.info(),
+  // 게임 서버 v179 상태 (/api/admin/stats): 서버가 직접 잰 접속자 · 대기열 · 판 · 이벤트 루프 지연 · DB 크기 · 백업.
+  //  게임 서버를 STATS_TOKEN=<비밀값> 으로 켜고, 실행기도 같은 STATS_TOKEN 으로 켜면 3초마다 읽는다 (없으면 칸이 안 보임)
+  let srvStats = null; const statsToken = o.statsToken || process.env.STATS_TOKEN || '';
+  const statsApi = new (require('../bots/api.js').Api)(base);
+  const pollStats = async () => { if (!statsToken) return; const r = await statsApi.adminStats(statsToken); srvStats = r.ok ? r.data : { error: r.status === 404 ? '게임 서버가 v179 보다 예전' : r.status === 401 ? 'STATS_TOKEN 이 서버와 다름' : `읽기 실패 ${r.status}` }; };
+  const statsTimer = setInterval(() => pollStats().catch(() => {}), 3000); statsTimer.unref(); pollStats().catch(() => {});
+  const snap = () => ({ ...metrics.snapshot(), srv: srvStats, auto: auto.info(),
     accounts: all.map(a => ({ username: a.username, nickname: a.nickname, persona: a.persona || '', online: used.has(a.username), restUntil: resting.get(a.username) || 0 })),
     orders: Object.fromEntries(Object.entries(Orders.load()).map(([u, o]) => [u, { ...o, label: B.orderLabel(o) }])),
     personas: Object.fromEntries(Object.entries(require('../sim/brain.js').PERSONAS).map(([k, v]) => [k, { label: v.label, icon: v.icon, desc: v.desc }])), server: base, planner: { waiting: planner.waiting, running: planner.running }, freeAccounts: freeAccounts().length, scenariosList: SCENARIOS.map(s => ({ id: s.id, title: s.title, expect: s.expect })) });

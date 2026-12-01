@@ -12,6 +12,7 @@ const R = require('../sim/rules.js');
 
 function createMock({ signupLimit = 10, turnMs = 60000, reconnectMs = 60000, log = () => {} } = {}) {
   const users = new Map(), byId = new Map(), sessions = new Map(), signups = new Map();
+  const tickets = new Map(), reported = new Set();   // 게임 서버 v179: AI 판 번호 · 퀘스트에 쓴 판
   let nextId = 1;
   const S = id => byId.get(id);
   const walletOut = w => ({ gold: w.gold, pool: w.pool, poolDay: w.poolDay, bet: w.bet, rev: w.rev });
@@ -111,11 +112,28 @@ function createMock({ signupLimit = 10, turnMs = 60000, reconnectMs = 60000, log
     const w = u.wallet;
     if (p === '/api/me') return J(res, 200, { user: { id: u.id, username: u.username, name: u.nickname } });
     if (p === '/api/save') return J(res, 200, { wallet: walletOut(w), deck: u.deck && !deckProblem(u.deck, u.collection) ? u.deck : null, collection: u.collection, adventure: { cleared: {} } });
-    if (p === '/api/wallet' && M === 'PUT') {
-      if (!Number.isInteger(b.rev)) return J(res, 400, { error: 'rev' });
-      if (b.rev !== w.rev) return J(res, 409, { error: '다른 기기에서 먼저 저장되었어요.', wallet: walletOut(w) });
-      w.gold = Math.max(0, Math.floor(+b.gold || 0)); w.pool = Math.min(300, Math.max(20, +b.pool || 100)); w.poolDay = String(b.poolDay || ''); w.bet = Math.max(0, Math.floor(+b.bet || 0)); w.rev++;
-      return J(res, 200, { ok: true, wallet: walletOut(w) });
+    if (p === '/api/wallet' && M === 'PUT') return J(res, 200, { wallet: walletOut(w), ignored: true });   // 게임 서버 v179: 골드는 서버가 계산 (보낸 값 무시)
+    // 게임 서버 v179 판 번호: 시작할 때 배팅금을 빼고 특성을 뽑고, 끝날 때 서버가 정산
+    if (p === '/api/ai/start' && M === 'POST') {
+      for (const t of tickets.values()) if (t.uid === uid && t.status === 'open') { t.status = 'void'; w.bet = 0; }
+      const id = require('crypto').randomBytes(12).toString('hex'), t = { id, uid, status: 'open', kind: b.mode === 'bet' ? 'bet' : 'normal', bet: 0, tier: 0, pool: w.pool, cheats: [] };
+      const out = { ok: true, id };
+      if (b.mode === 'bet') {
+        if (!Number.isInteger(b.bet) || b.bet < 1 || b.bet > w.gold) return J(res, 400, { error: '금액', wallet: walletOut(w) });
+        const roll = R.rollBetCheats(b.tier, b.difficulty === 'hard' ? 'hard' : 'mid'); t.bet = b.bet; t.tier = b.tier; t.cheats = roll.list.map(c => c.id);
+        w.gold -= b.bet; w.bet = b.bet; w.rev++; out.roll = roll;
+      } else out.pool = Math.round(w.pool);
+      tickets.set(id, t); return J(res, 200, { ...out, wallet: walletOut(w) });
+    }
+    if (p === '/api/ai/finish' && M === 'POST') {
+      const t = tickets.get(b.id); if (!t || t.uid !== uid) return J(res, 404, { error: '없는 판' });
+      if (t.status !== 'open') return J(res, 409, { error: '이미 끝난 판', wallet: walletOut(w) });
+      const result = b.winner === 'me' ? 1 : b.winner === 'opp' ? 0 : 0.5; let payout = 0;
+      if (t.kind === 'bet') { payout = R.betPayout(t.bet, t.tier, result); w.bet = 0; }
+      else if (result === 1) { payout = Math.round(R.clampPool(w.pool)); w.pool = R.clampPool(w.pool * R.ECON.POOL_UP); }
+      else if (result === 0) w.pool = R.clampPool(w.pool * R.ECON.POOL_DOWN);
+      w.gold += payout; w.rev++; t.status = 'done'; t.winner = b.winner;
+      return J(res, 200, { ok: true, summary: { payout }, wallet: walletOut(w) });
     }
     if (p === '/api/deck' && M === 'PUT') { const bad = deckProblem(b.deck || [], u.collection); if (bad) return J(res, 400, { error: bad }); u.deck = b.deck.slice(); return J(res, 200, { ok: true }); }
     if (p === '/api/decks' && M === 'GET') return J(res, 200, { max: 10, active: 1, slots: [{ slot: 1, name: '내 덱', deck: u.deck || E.defaultDeckList() }] });
@@ -141,7 +159,10 @@ function createMock({ signupLimit = 10, turnMs = 60000, reconnectMs = 60000, log
       if (!count) return J(res, 400, { error: '남는 카드가 없어요.' });
       u.dust += gain; return J(res, 200, { ok: true, gain, count, dust: u.dust, collection: u.collection });
     }
-    if (p === '/api/quests/report' && M === 'POST') { if (b.rev !== w.rev) return J(res, 409, { error: '다른 기기', wallet: walletOut(w) }); return J(res, 200, { ok: true, completed: [], gold: 0, wallet: walletOut(w) }); }
+    if (p === '/api/quests/report' && M === 'POST') {
+      if (!/^(ai|pvp):/.test(String(b.ref || ''))) return J(res, 400, { error: '판 번호가 없어요.' });   // 게임 서버 v179
+      if (reported.has(uid + b.ref)) return J(res, 409, { error: '이미 기록한 판' }); reported.add(uid + b.ref);
+      if (b.rev !== w.rev) return J(res, 409, { error: '다른 기기', wallet: walletOut(w) }); return J(res, 200, { ok: true, completed: [], gold: 0, wallet: walletOut(w) }); }
     if (p === '/api/pvp/status') return J(res, 200, { state: statusMsg(P(uid)).state });
     if (p === '/api/pvp/queue' && M === 'POST') { const x = P(uid); if (!x.conns.size) return J(res, 400, { ok: false, error: '서버와 연결되어 있지 않아요.' }); if (x.matchId) return J(res, 400, { ok: false, error: '이미 대전 중' }); if (!x.queued) { x.queued = true; queue.push(uid); } pump(); return J(res, 200, { ok: true }); }
     if (p === '/api/pvp/cancel' && M === 'POST') { const x = P(uid); if (!x.queued) return J(res, 400, { ok: false }); x.queued = false; queue = queue.filter(q => q !== uid); send(x, statusMsg(x)); return J(res, 200, { ok: true }); }

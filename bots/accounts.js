@@ -7,6 +7,11 @@
 //   node bots\accounts.js samples 50
 //       서버 폴더에서 먼저  node server\seed-samples.js 50 11111111 1000  을 실행해 둔 sample1~50 계정을 등록한다.
 //       (모든 카드 2장씩 · 골드 1000 → 경제보다는 동시 접속 부하용)
+//   node bots\accounts.js import <파일>    (게임 서버 v179)
+//       서버 폴더에서  npm run make-bots -- 20  으로 만든 봇 계정 파일(아이디·닉네임·비밀번호)을 목록에 넣는다.
+//       가입 제한 없이 만들고, 서버 순위표에 봇(🤖)으로 표시된다. 골드 100 · 스타터 카드에서 시작 (fresh 와 같음)
+//   node bots\accounts.js create 8 --admin=<개발자 아이디>:<비밀번호>   (게임 서버 v179)
+//       개발자 계정으로 서버의 POST /api/admin/bots 를 불러 만든다 (가입 제한 없음 · 봇 표시). 환경변수 BOT_ADMIN 으로도 된다
 //   node bots\accounts.js list
 //   node bots\accounts.js check [--server=...]      로그인되는지 확인
 const fs = require('node:fs');
@@ -42,6 +47,25 @@ async function create(base, n, prefix = 'aibot', log = console.log) {
   }
   return made;
 }
+// 게임 서버 v179: 개발자 계정으로 봇 계정 만들기 (가입 제한 없음 · 서버에 봇으로 표시)
+async function createAdmin(base, n, admin, prefix = 'aibot', log = console.log) {
+  const [au, ...rest] = String(admin).split(':'), ap = rest.join(':');
+  const api = new Api(base); const lg = await api.login(au, ap);
+  if (!lg.ok) { log(`  ✗ 개발자 로그인 실패 (${lg.status}) ${lg.data.error || ''}`); return 0; }
+  const list = load(), nickTaken = new Set(list.map(a => (a.nickname || '').toLowerCase()));
+  const nicks = []; for (let i = 0; i < n; i++) { const k = makeNick(null, nickTaken); nickTaken.add(k.toLowerCase()); nicks.push(k); }
+  const r = await api.adminBots(n, prefix, nicks);
+  if (!r.ok) { log(`  ✗ 봇 계정 만들기 실패 (${r.status}) ${r.data.error || ''}${r.status === 404 ? ' — 게임 서버가 v179 보다 예전' : r.status === 403 ? ' — 개발자 계정이 아님 (server\\make-admin.js)' : ''}`); return 0; }
+  for (const a of r.data.accounts) { list.push({ username: a.username, nickname: a.nickname, password: a.password, kind: 'fresh', created: new Date().toISOString() }); log(`  + ${a.username} (${a.nickname})`); }
+  save(list); return r.data.accounts.length;
+}
+// 게임 서버 v179: npm run make-bots 로 만든 파일 가져오기
+function importFile(file) {
+  const got = JSON.parse(fs.readFileSync(file, 'utf8')); if (!Array.isArray(got)) throw new Error('계정 배열이 아님');
+  const list = load(), have = new Set(list.map(a => a.username.toLowerCase())); let n = 0;
+  for (const a of got) { if (!a || !a.username || !a.password || have.has(String(a.username).toLowerCase())) continue; list.push({ username: a.username, nickname: a.nickname || a.username, password: a.password, kind: 'fresh', created: new Date().toISOString() }); n++; }
+  save(list); return n;
+}
 function addSamples(n, password = '11111111') {
   const list = load(), have = new Set(list.map(a => a.username));
   for (let i = 1; i <= n; i++) { const u = 'sample' + i; if (!have.has(u)) list.push({ username: u, nickname: u, password, kind: 'sample' }); }
@@ -62,7 +86,7 @@ function pick(n, prefer = ['fresh', 'sample']) {
   return out;
 }
 
-module.exports = { load, save, create, addSamples, check, pick, setPersona, remove, FILE };
+module.exports = { load, save, create, createAdmin, importFile, addSamples, check, pick, setPersona, remove, FILE };
 
 if (require.main === module) {
   const argv = process.argv.slice(2), pos = argv.filter(a => !a.startsWith('--'));
@@ -70,7 +94,8 @@ if (require.main === module) {
   const base = o.server || process.env.GAME_SERVER || 'http://localhost:3000';
   (async () => {
     const cmd = pos[0];
-    if (cmd === 'create') { const n = await create(base, +(pos[1] || 4), o.prefix || 'aibot'); console.log(`새 계정 ${n}개 → ${FILE}`); if (!n) process.exitCode = 1; }
+    if (cmd === 'create') { const admin = o.admin || process.env.BOT_ADMIN; const n = admin ? await createAdmin(base, +(pos[1] || 4), admin, o.prefix || 'aibot') : await create(base, +(pos[1] || 4), o.prefix || 'aibot'); console.log(`새 계정 ${n}개 → ${FILE}`); if (!n) process.exitCode = 1; }
+    else if (cmd === 'import') { if (!pos[1]) throw new Error('파일을 알려 주세요: node bots\\accounts.js import <파일>'); console.log(`가져온 계정 ${importFile(pos[1])}개 → ${FILE}`); }
     else if (cmd === 'remove') { console.log(`목록에서 ${remove(pos.slice(1))}개 뺌 (서버 계정은 그대로)`); }
     else if (cmd === 'samples') { console.log(`sample 계정 ${addSamples(+(pos[1] || 20), o.password)}개 등록 (서버에서 seed-samples.js 를 먼저 실행해야 로그인됩니다)`); }
     else if (cmd === 'check') { const n = await check(base); console.log(`로그인 성공 ${n}개`); if (!n) process.exitCode = 1; }

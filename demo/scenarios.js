@@ -51,15 +51,19 @@ const SCENARIOS = [
     },
   },
   {
-    id: 'wallet-race', title: '두 기기가 동시에 골드 저장',
-    expect: '한쪽만 저장(200), 다른 쪽은 409 (조용히 덮어쓰지 않음) · rev 는 1만 오름',
+    id: 'wallet-race', title: '두 기기가 같은 AI 판을 동시에 정산 (게임 서버 v179)',
+    expect: '한쪽만 정산(200), 다른 쪽은 409 · 배팅금은 한 번만 돌아옴 · 화면이 보낸 골드(PUT /wallet)는 무시',
     async run(ctx, L) {
       const [acc] = ctx.accounts(1); const A = await session(ctx, acc), B2 = await session(ctx, acc);
-      const w = { ...A.wallet }; B2.rev = A.rev;
-      const [r1, r2] = await Promise.all([A.putWallet(w), B2.putWallet(w)]);   // 골드는 그대로 (값은 바꾸지 않음)
+      const g0 = A.wallet.gold;
+      if (g0 < 1) return { skip: true, lines: [`골드 ${g0} < 1`] };
+      const st = await A.aiStart({ difficulty: 'normal2', mode: 'bet', bet: 1, tier: 150 });
+      if (st.status === 404) return { skip: true, lines: ['게임 서버가 v179 보다 예전 (판 번호 없음)'] };
+      const [r1, r2] = await Promise.all([A.aiFinish(st.data.id, 'draw'), B2.aiFinish(st.data.id, 'draw')]);   // 무승부 = 건 금액 환불
+      const put = await A.put('/api/wallet', { gold: 999999, rev: A.rev });
       const s1 = (await A.save()).data.wallet;
-      L(`응답: ${r1.status} / ${r2.status} · rev ${w.rev} → ${s1.rev}`);
-      return { pass: [r1.status, r2.status].sort().join() === '200,409' && s1.rev === w.rev + 1 };
+      L(`정산 응답: ${r1.status} / ${r2.status} · 골드 ${g0} → ${s1.gold} · PUT /wallet 999999 → ${put.data.wallet && put.data.wallet.gold}`);
+      return { pass: [r1.status, r2.status].sort().join() === '200,409' && s1.gold === g0 && put.data.wallet && put.data.wallet.gold === g0 };
     },
   },
   {

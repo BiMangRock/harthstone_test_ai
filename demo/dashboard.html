@@ -44,6 +44,7 @@ table{width:100%;border-collapse:collapse;font-size:12.5px}th,td{padding:5px 6px
 </header>
 <main>
   <section class="tiles" id="tiles"></section>
+  <section class="tiles" id="srvTiles" style="display:none"></section>
   <section class="card c6"><h2>응답 시간 p95 (최근 10초, ms)</h2><div id="chLat"></div></section>
   <section class="card c6"><h2>초당 요청 수</h2><div id="chRps"></div></section>
   <section class="card c8"><h2>봇 <span class="muted" id="botCount"></span></h2><div style="overflow:auto"><table id="bots"></table></div></section>
@@ -81,6 +82,13 @@ function render(s) {
   const T = [['접속 중인 봇', s.online], ['대전 중', s.inMatch], ['초당 요청', s.rps], ['p95 응답', s.p95 + 'ms'], ['오류율(10초)', pct(s.errRate)], ['실시간 연결', s.wsOpen],
     ['판 수', s.games.pvp + s.games.ai + s.games.bet], ['깐 팩', s.econ.packs], ['409 충돌 막음', s.totals.s409], ['429 제한', s.totals.s429], ['5xx·연결 실패', s.totals.s5xx]];
   $('tiles').innerHTML = T.map(([k, v]) => `<div class="tile"><b>${esc(v)}</b><span>${k}</span></div>`).join('');
+  { const g = s.srv, el = $('srvTiles');                     // 게임 서버 v179 가 직접 잰 값 (STATS_TOKEN 이 있을 때)
+    el.style.display = g ? '' : 'none';
+    if (g && g.error) el.innerHTML = `<div class="tile"><b>—</b><span>서버 상태: ${esc(g.error)}</span></div>`;
+    else if (g) { const S = [['서버: 접속자', g.online], ['서버: 대기열 일반·랭크', `${g.queue.normal}·${g.queue.rank}`], ['서버: 진행 중 판', g.matches.live], ['서버: 열린 AI 판', g.matches.aiOpen],
+        ['서버: p95 응답', g.requests.p95ms + 'ms'], ['서버: 초당 요청', g.requests.perSec], ['서버: 이벤트 루프 p99', g.eventLoop.p99ms + 'ms'], ['서버: 메모리', g.memory.rssMB + 'MB'],
+        ['서버: DB', `${g.db.sizeMB}+${g.db.walMB}MB`], ['서버: 골드 급증(24시간)', g.today.goldAlerts], ['서버: 마지막 백업', g.backup.last ? new Date(g.backup.last.at).toLocaleTimeString() : '없음']];
+      el.innerHTML = S.map(([k, v]) => `<div class="tile"><b>${esc(v)}</b><span>${k}</span></div>`).join(''); } }
   const t = clock(Date.now());
   hist.lat.push({ t, v: s.p95 }); hist.rps.push({ t, v: s.rps }); for (const k in hist) if (hist[k].length > MAX) hist[k].shift();
   chart($('chLat'), hist.lat, v => (v < 10 ? v.toFixed(1) : Math.round(v)) + 'ms'); chart($('chRps'), hist.rps, v => v.toFixed(1));
